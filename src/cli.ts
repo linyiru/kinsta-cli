@@ -10,6 +10,15 @@ import { cacheClearCommand } from "./commands/cache.ts";
 import { CloneError, cloneSiteCommand } from "./commands/clone.ts";
 import { diagnoseCommand } from "./commands/diagnose.ts";
 import {
+  dnsAddCommand,
+  dnsRecordsCommand,
+  dnsRmCommand,
+  dnsSetCommand,
+  DnsUsageError,
+  dnsZonesCommand,
+  parseTtl,
+} from "./commands/dns.ts";
+import {
   domainAddCommand,
   domainListCommand,
   DomainNotFoundError,
@@ -49,7 +58,11 @@ function handleError(err: unknown): never {
     console.error(pc.red(err.message));
     process.exit(2);
   }
-  if (err instanceof CloneError || err instanceof DomainNotFoundError) {
+  if (
+    err instanceof CloneError ||
+    err instanceof DomainNotFoundError ||
+    err instanceof DnsUsageError
+  ) {
     console.error(pc.red(err.message));
     process.exit(2);
   }
@@ -216,6 +229,86 @@ function buildProgram(): Command {
       async (site: string, name: string, opts: { searchReplace?: boolean; wait?: boolean }) => {
         await domainPrimaryCommand(createClient(), site, name, {
           searchReplace: opts.searchReplace,
+          noWait: opts.wait === false,
+        });
+      },
+    );
+
+  const dns = program.command("dns").description("Kinsta DNS zone records");
+  dns
+    .command("zones")
+    .description("List the company's zones on Kinsta DNS")
+    .option("--json", "output raw JSON")
+    .action(async (opts: { json?: boolean }) => {
+      await dnsZonesCommand(createClient(), opts);
+    });
+  dns
+    .command("records")
+    .argument("<zone>", "zone name or id")
+    .description("List a zone's records")
+    .option("-t, --type <type>", "only records of this type (A, CNAME, TXT, ...)")
+    .option("--json", "output raw JSON")
+    .action(async (zone: string, opts: { type?: string; json?: boolean }) => {
+      await dnsRecordsCommand(createClient(), zone, opts);
+    });
+  dns
+    .command("add")
+    .argument("<zone>", "zone name or id")
+    .argument("<type>", "record type (A, AAAA, CNAME, MX, TXT, ...)")
+    .argument("<name>", "@ for the apex, a label relative to the zone, or an FQDN")
+    .argument("<value...>", "one or more values; quote values with spaces")
+    .description("Create a record that does not exist yet")
+    .option("--ttl <seconds>", `TTL in seconds (default 3600, min 300)`)
+    .option("--no-wait", "return once the API accepts the request")
+    .action(
+      async (
+        zone: string,
+        type: string,
+        name: string,
+        values: string[],
+        opts: { ttl?: string; wait?: boolean },
+      ) => {
+        await dnsAddCommand(createClient(), zone, type, name, values, {
+          ttl: parseTtl(opts.ttl),
+          noWait: opts.wait === false,
+        });
+      },
+    );
+  dns
+    .command("set")
+    .argument("<zone>", "zone name or id")
+    .argument("<type>", "record type")
+    .argument("<name>", "@ for the apex, a label relative to the zone, or an FQDN")
+    .argument("<value...>", "the complete set of values the record should hold")
+    .description("Replace an existing record's values (and optionally its TTL)")
+    .option("--ttl <seconds>", "new TTL in seconds (min 300); kept if omitted")
+    .option("--no-wait", "return once the API accepts the request")
+    .action(
+      async (
+        zone: string,
+        type: string,
+        name: string,
+        values: string[],
+        opts: { ttl?: string; wait?: boolean },
+      ) => {
+        await dnsSetCommand(createClient(), zone, type, name, values, {
+          ttl: parseTtl(opts.ttl),
+          noWait: opts.wait === false,
+        });
+      },
+    );
+  dns
+    .command("rm")
+    .argument("<zone>", "zone name or id")
+    .argument("<type>", "record type")
+    .argument("<name>", "@ for the apex, a label relative to the zone, or an FQDN")
+    .description("Delete a record (asks first; --yes to skip)")
+    .option("-y, --yes", "delete without asking")
+    .option("--no-wait", "return once the API accepts the request")
+    .action(
+      async (zone: string, type: string, name: string, opts: { yes?: boolean; wait?: boolean }) => {
+        await dnsRmCommand(createClient(), zone, type, name, {
+          yes: opts.yes,
           noWait: opts.wait === false,
         });
       },

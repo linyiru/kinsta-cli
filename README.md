@@ -49,6 +49,11 @@ kinsta domain list <site>        List a site's domains
 kinsta domain add <site> <d...>  Add domain(s) and print the DNS records to set
 kinsta domain records <site> <d> Show a domain's verification and pointing records
 kinsta domain primary <site> <d> Make a domain primary (search-replaces the old URL)
+kinsta dns zones                 List the company's zones on Kinsta DNS
+kinsta dns records <zone>        List a zone's records (--type to filter)
+kinsta dns add <zone> <t> <n> <v...>  Create a record (--ttl, default 3600)
+kinsta dns set <zone> <t> <n> <v...>  Replace an existing record's values / TTL
+kinsta dns rm <zone> <t> <n>     Delete a record (asks first; --yes to skip)
 kinsta delete site <site>        Permanently delete a site (typed confirmation required)
 ```
 
@@ -195,6 +200,25 @@ kinsta domain primary clientname client.com            # once DNS is verified
 re-running it after a slow clone does not start a second copy. `domain add` adds
 each domain without a wildcard; Kinsta rejects its `add_with_www_subdomain` flag on
 a wildcardless domain, so pass `www.` as its own domain.
+
+### Managing records on Kinsta DNS
+
+```bash
+kinsta dns zones
+kinsta dns records client.com --type TXT
+kinsta dns add client.com CNAME www client.com
+kinsta dns add client.com MX @ "10 mx1.mail.example" "20 mx2.mail.example"
+kinsta dns set client.com TXT @ "v=spf1 include:_spf.mail.example -all" --ttl 300
+kinsta dns rm client.com A staging --yes
+```
+
+These commands only reach zones hosted on Kinsta DNS, not a domain whose DNS lives
+elsewhere. A record name is `@` for the apex, a label relative to the zone (`www`),
+or a fully qualified name; a trailing dot marks a name as absolute. `add` refuses a
+record that already exists and `set` refuses one that does not, so neither silently
+does the other's job. `set` takes the complete list of values the record should hold:
+the API accepts only a diff, so the CLI reads the current values and sends the
+added and removed ones.
 
 ## SSH host-key verification
 

@@ -130,6 +130,38 @@ export interface DomainRecords {
   pointing_records: DnsRecord[];
 }
 
+/** A zone hosted on Kinsta DNS: an entry of GET /domains. */
+export interface DnsZone {
+  id: string;
+  name: string;
+  site_id: string | null;
+  is_active: boolean;
+}
+
+/** A record of a Kinsta DNS zone. `name` is fully qualified. */
+export interface ZoneRecord {
+  type: string;
+  name: string;
+  ttl: number;
+  resource_records: { value: string }[];
+}
+
+/** Body of PUT /domains/{domain_id}/dns-records: a diff of one record's values. */
+export interface ZoneRecordUpdate {
+  type: string;
+  name: string;
+  ttl?: number;
+  new_resource_records?: { value: string }[];
+  removed_resource_records?: { value: string }[];
+}
+
+/** The 202 a DNS write answers with. `operation_id` is optional in the spec. */
+export interface AcceptedResponse {
+  operation_id?: string;
+  message: string;
+  status: number;
+}
+
 /** Response of GET /operations/{operation_id} (status 202 = still running). */
 export interface OperationStatus {
   status: number;

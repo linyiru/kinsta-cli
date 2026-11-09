@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait for it, and print the new site's name, env id and temporary domain.
 - `kinsta domain list|add|records|primary` — add domains, print the DNS
   verification and pointing records, and switch the primary domain.
+- `kinsta dns zones|records|add|set|rm` — manage records of zones hosted on
+  Kinsta DNS. `set` replaces a record's values by sending the API the diff;
+  `rm` asks before deleting unless given `--yes`.
 
 ## [0.3.0] - 2026-08-21
 

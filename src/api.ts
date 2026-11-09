@@ -1,5 +1,7 @@
 import type {
+  AcceptedResponse,
   AnalyticsResponse,
+  DnsZone,
   DomainRecords,
   Environment,
   OperationStatus,
@@ -7,6 +9,8 @@ import type {
   SiteDomain,
   SshConfig,
   UsageSummary,
+  ZoneRecord,
+  ZoneRecordUpdate,
 } from "./types.ts";
 
 export const DEFAULT_BASE_URL = "https://api.kinsta.com/v2";
@@ -251,6 +255,49 @@ export class KinstaClient {
       },
     );
     return data.operation_id;
+  }
+
+  /** GET /domains — the company's zones on Kinsta DNS. */
+  async listDnsZones(): Promise<DnsZone[]> {
+    const data = await this.request<{ company: { domains: DnsZone[] } }>("/domains", {
+      query: { company: this.companyId },
+    });
+    return data.company?.domains ?? [];
+  }
+
+  /** GET /domains/{domain_id}/dns-records */
+  async listZoneRecords(zoneId: string): Promise<ZoneRecord[]> {
+    const data = await this.request<{ domain: { dns_records: ZoneRecord[] } }>(
+      `/domains/${zoneId}/dns-records`,
+    );
+    return data.domain?.dns_records ?? [];
+  }
+
+  /** POST /domains/{domain_id}/dns-records */
+  async createZoneRecord(zoneId: string, record: ZoneRecord): Promise<AcceptedResponse> {
+    return this.request<AcceptedResponse>(`/domains/${zoneId}/dns-records`, {
+      method: "POST",
+      body: record,
+    });
+  }
+
+  /** PUT /domains/{domain_id}/dns-records — adds and removes values of one record. */
+  async updateZoneRecord(zoneId: string, update: ZoneRecordUpdate): Promise<AcceptedResponse> {
+    return this.request<AcceptedResponse>(`/domains/${zoneId}/dns-records`, {
+      method: "PUT",
+      body: update,
+    });
+  }
+
+  /** DELETE /domains/{domain_id}/dns-records — the record is named in the body. */
+  async deleteZoneRecord(
+    zoneId: string,
+    record: { type: string; name: string },
+  ): Promise<AcceptedResponse> {
+    return this.request<AcceptedResponse>(`/domains/${zoneId}/dns-records`, {
+      method: "DELETE",
+      body: record,
+    });
   }
 
   /** GET /sites/{site_id}/environments/{env_id}/ssh/config */
