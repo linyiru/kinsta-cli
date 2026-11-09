@@ -71,6 +71,20 @@ function findRecord(records: ZoneRecord[], type: string, fqdn: string): ZoneReco
   return records.find((r) => r.type.toUpperCase() === type && normalize(r.name) === fqdn);
 }
 
+/**
+ * Kinsta DNS stores TXT data in zone-file form: each value is one or more
+ * quoted strings of at most 255 characters (it reads back as
+ * `"v=spf1 -all"`). An unquoted value is quoted and split here, so the
+ * operator types what the service asked for and `set` compares like with like.
+ */
+export function encodeValue(type: string, value: string): string {
+  if (type !== "TXT" && type !== "SPF") return value;
+  const trimmed = value.trim();
+  if (trimmed.startsWith('"')) return trimmed;
+  const chunks = trimmed.match(/[\s\S]{1,255}/g) ?? [""];
+  return chunks.map((c) => `"${c.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(" ");
+}
+
 function valuesOf(record: ZoneRecord): string[] {
   return record.resource_records.map((v) => v.value);
 }
@@ -189,7 +203,7 @@ export async function dnsAddCommand(
     type: recordType,
     name: fqdn,
     ttl: opts.ttl ?? DEFAULT_TTL,
-    resource_records: values.map((value) => ({ value })),
+    resource_records: values.map((value) => ({ value: encodeValue(recordType, value) })),
   };
   console.log(pc.bold(zone.name) + `: add ${recordType} ${fqdn} → ${values.join(", ")}`);
   await settle(
@@ -226,7 +240,7 @@ export async function dnsSetCommand(
   }
 
   const current = valuesOf(existing);
-  const wanted = [...new Set(values)];
+  const wanted = [...new Set(values.map((v) => encodeValue(recordType, v)))];
   const added = wanted.filter((v) => !current.includes(v));
   const removed = current.filter((v) => !wanted.includes(v));
   const ttl = opts.ttl ?? existing.ttl;
@@ -241,9 +255,10 @@ export async function dnsSetCommand(
   for (const v of added) console.log(pc.green(`  + ${v}`));
   if (ttl !== existing.ttl) console.log(pc.dim(`  ttl ${existing.ttl} → ${ttl}`));
 
+  // Send the name as the API stored it (it keeps a trailing dot).
   const accepted = await client.updateZoneRecord(zone.id, {
-    type: recordType,
-    name: fqdn,
+    type: existing.type,
+    name: existing.name,
     ttl,
     ...(added.length > 0 && { new_resource_records: added.map((value) => ({ value })) }),
     ...(removed.length > 0 && { removed_resource_records: removed.map((value) => ({ value })) }),
@@ -288,6 +303,9 @@ export async function dnsRmCommand(
     }
   }
 
-  const accepted = await client.deleteZoneRecord(zone.id, { type: recordType, name: fqdn });
+  const accepted = await client.deleteZoneRecord(zone.id, {
+    type: existing.type,
+    name: existing.name,
+  });
   await settle(client, accepted, `deleted ${recordType} ${fqdn}`, opts.noWait);
 }

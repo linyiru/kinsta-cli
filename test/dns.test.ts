@@ -8,6 +8,7 @@ import {
   dnsSetCommand,
   DnsUsageError,
   dnsZonesCommand,
+  encodeValue,
   parseTtl,
   qualifyName,
 } from "../src/commands/dns.ts";
@@ -44,6 +45,25 @@ describe("qualifyName", () => {
   });
 });
 
+describe("encodeValue", () => {
+  it("quotes a bare TXT value", () => {
+    expect(encodeValue("TXT", "v=DMARC1; p=none;")).toBe('"v=DMARC1; p=none;"');
+  });
+  it("keeps a value already quoted", () => {
+    expect(encodeValue("TXT", '"a" "b"')).toBe('"a" "b"');
+  });
+  it("splits a TXT value longer than 255 characters", () => {
+    const long = "k".repeat(300);
+    expect(encodeValue("TXT", long)).toBe(`"${"k".repeat(255)}" "${"k".repeat(45)}"`);
+  });
+  it("escapes inner quotes", () => {
+    expect(encodeValue("TXT", 'say "hi"')).toBe('"say \\"hi\\""');
+  });
+  it("leaves other types alone", () => {
+    expect(encodeValue("CNAME", "target.example.net")).toBe("target.example.net");
+  });
+});
+
 describe("parseTtl", () => {
   it("accepts whole seconds at or above the minimum", () => {
     expect(parseTtl("300")).toBe(300);
@@ -62,12 +82,12 @@ describe("dns commands", () => {
   beforeEach(() => {
     log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     records = [
-      { type: "A", name: "example.com", ttl: 3600, resource_records: [{ value: "192.0.2.1" }] },
+      { type: "A", name: "example.com.", ttl: 3600, resource_records: [{ value: "192.0.2.1" }] },
       {
         type: "TXT",
-        name: "example.com",
+        name: "example.com.",
         ttl: 300,
-        resource_records: [{ value: "v=spf1 -all" }, { value: "google-site-verification=x" }],
+        resource_records: [{ value: '"v=spf1 -all"' }, { value: '"google-site-verification=x"' }],
       },
     ];
     writes = [];
@@ -162,10 +182,30 @@ describe("dns commands", () => {
     expect(writes.map((w) => w.body)).toEqual([
       {
         type: "TXT",
-        name: "example.com",
+        name: "example.com.",
         ttl: 300,
-        new_resource_records: [{ value: "v=spf1 include:_spf.example.net -all" }],
-        removed_resource_records: [{ value: "v=spf1 -all" }],
+        new_resource_records: [{ value: '"v=spf1 include:_spf.example.net -all"' }],
+        removed_resource_records: [{ value: '"v=spf1 -all"' }],
+      },
+    ]);
+  });
+
+  it("treats a bare TXT value as equal to its stored quoted form", async () => {
+    await dnsSetCommand(makeClient(), "example.com", "TXT", "@", [
+      "v=spf1 -all",
+      "google-site-verification=x",
+    ]);
+    expect(writes).toEqual([]);
+  });
+
+  it("quotes a new TXT record's value", async () => {
+    await dnsAddCommand(makeClient(), "example.com", "TXT", "_dmarc", ["v=DMARC1; p=none;"]);
+    expect(writes.map((w) => w.body)).toEqual([
+      {
+        type: "TXT",
+        name: "_dmarc.example.com",
+        ttl: 3600,
+        resource_records: [{ value: '"v=DMARC1; p=none;"' }],
       },
     ]);
   });
@@ -178,7 +218,7 @@ describe("dns commands", () => {
 
   it("changes only the TTL when the values match", async () => {
     await dnsSetCommand(makeClient(), "example.com", "A", "@", ["192.0.2.1"], { ttl: 600 });
-    expect(writes.map((w) => w.body)).toEqual([{ type: "A", name: "example.com", ttl: 600 }]);
+    expect(writes.map((w) => w.body)).toEqual([{ type: "A", name: "example.com.", ttl: 600 }]);
   });
 
   it("refuses to set a record that does not exist", async () => {
@@ -193,7 +233,7 @@ describe("dns commands", () => {
       {
         method: "DELETE",
         path: `/v2/domains/${ZONE_ID}/dns-records`,
-        body: { type: "A", name: "example.com" },
+        body: { type: "A", name: "example.com." },
       },
     ]);
   });
