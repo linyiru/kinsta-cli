@@ -7,16 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-09
+
 ### Added
 
+- `kinsta delete site <site>` — permanently delete a site. The name must
+  match exactly, the confirmation is the resolved site name (typed, or
+  `--confirm <name>`), stdin without a TTY is refused, and `--dry-run` shows
+  what would go. Success is reported only once the site is gone.
 - `kinsta backup create <site>` — manual backup of the live environment.
 - `kinsta clone <site> --name <display-name>` — clone a site into a new one,
   wait for it, and print the new site's name, env id and temporary domain.
 - `kinsta domain list|add|records|primary` — add domains, print the DNS
   verification and pointing records, and switch the primary domain.
 - `kinsta dns zones|records|add|set|rm` — manage records of zones hosted on
-  Kinsta DNS. `set` replaces a record's values by sending the API the diff;
-  `rm` asks before deleting unless given `--yes`.
+  Kinsta DNS. Names accept `@`, a label relative to the zone, or a fully
+  qualified name; TXT values are quoted for you. `set` replaces a record's
+  values by sending the API the diff; `rm` asks before deleting unless given
+  `--yes`.
+
+### Fixed
+
+- `kinsta --version` reported 0.2.0; it now reads the version from
+  `package.json` at build time.
+- Waiting on an operation no longer gives up on a dropped connection; the
+  poll retries as it does for an operation that is not visible yet.
+- A failed operation now reports Kinsta's actual reason (e.g. a domain
+  already in use) instead of the generic "Operation failed!".
 
 ## [0.3.0] - 2026-08-21
 
@@ -100,7 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Placeholder package to reserve the `kinsta-cli` name on npm.
 
-[Unreleased]: https://github.com/linyiru/kinsta-cli/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/linyiru/kinsta-cli/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/linyiru/kinsta-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/linyiru/kinsta-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/linyiru/kinsta-cli/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/linyiru/kinsta-cli/compare/v0.1.0...v0.1.1
