@@ -85,6 +85,17 @@ describe("CLI dispatch", () => {
     expect(result).toHaveLength(3);
     expect(result[0].category).toBe("blank");
   });
+  it("summarizes server errors, blocked pages and successes in the health table", async () => {
+    server.use(
+      http.get("https://example-alpha.com/", () => HttpResponse.html("<p>alive</p>")),
+      http.get("https://example-bravo.com/", () => HttpResponse.text("blocked", { status: 403 })),
+      http.get("https://example-charlie.com/", () => HttpResponse.text("down", { status: 503 })),
+    );
+    const out = await run("health");
+    expect(out).toContain("OK: 1");
+    expect(out).toContain("SERVER ERROR: 1");
+    expect(out).toContain("FORBIDDEN: 1");
+  });
   it("propagates the SSH exit code and keeps the remote command intact", async () => {
     const runner = new FakeSshRunner({ code: 3, stdout: "", stderr: "" });
     const client = new KinstaClient({ apiKey: "fixture", companyId: "company" });
