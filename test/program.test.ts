@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import pkg from "../package.json" with { type: "json" };
+import { buildProgram } from "../src/program.ts";
+import { KinstaClient } from "../src/api.ts";
+import { sshCommand } from "../src/commands/ssh.ts";
+import { FakeSshRunner } from "./mocks/ssh.ts";
+import sites from "./fixtures/sites.json";
+import { http, HttpResponse } from "msw";
+import { BASE } from "./mocks/handlers.ts";
+import { server } from "./mocks/server.ts";
+
+async function run(...args: string[]) {
+  const cli = buildProgram().exitOverride();
+  await cli.parseAsync(args, { from: "user" });
+  return vi.mocked(console.log).mock.calls.flat().join("\n");
+}
+describe("CLI dispatch", () => {
+  beforeEach(() => {
+    vi.stubEnv("KINSTA_API_KEY", "test-key");
+    vi.stubEnv("KINSTA_COMPANY_ID", "test-company");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  it("uses the package version", () => expect(buildProgram().version()).toBe(pkg.version));
+  it("rejects a staging domain unless --staging is explicit", async () => {
+    await expect(
+      run("php", "upgrade", "staging-charliesite.kinsta.cloud", "--apply"),
+    ).rejects.toThrow(/exact primary/);
+  });
+  it("dispatches a read-only staging preflight by default", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    env.wordpress_version = "7.2";
+    const seen: string[] = [];
+    server.use(
+      http.get(BASE + "/sites", () => HttpResponse.json(fixture)),
+      http.get(BASE + "/sites/environments/" + env.id + "/backups", () =>
+        HttpResponse.json({ environment: { backups: [] } }),
+      ),
+      http.get("https://staging-charliesite.kinsta.cloud/*", ({ request }) => {
+        seen.push(new URL(request.url).pathname);
+        return HttpResponse.html('<title>Example</title><body><input name="log"></body>');
+      }),
+    );
+    expect(await run("php", "upgrade", "--staging", env.primaryDomain.name)).toMatch(
+      /Preflight passed/,
+    );
+    expect(seen).toEqual(["/", "/", "/wp-login.php"]);
+    const create = vi
+      .spyOn(KinstaClient.prototype, "createManualBackup")
+      .mockRejectedValue(new Error("quota reached"));
+    await expect(
+      run("php", "upgrade", env.primaryDomain.name, "--staging", "--apply"),
+    ).rejects.toThrow(/quota reached/);
+    expect(create).toHaveBeenCalledWith(env.id, expect.stringMatching(/^php84-/));
+  });
+  it("shows primary domains and PHP versions and supports raw JSON", async () => {
+    const list = await run("sites");
+    expect(list).toMatch(/example-charlie.com/);
+    expect(list).not.toContain("staging-charliesite");
+    expect(list).toContain("php8.2");
+    vi.mocked(console.log).mockClear();
+    expect(JSON.parse(await run("sites", "--json"))).toEqual(sites.company.sites);
+  });
+  it("queues a restart on the live environment", async () => {
+    expect(await run("php", "restart", "charliesite")).toMatch(/PHP restart queued/);
+  });
+  it("distinguishes a known fatal from a clean log", async () => {
+    expect(await run("diagnose", "alphasite")).toContain("HEALTHY");
+    expect(await run("diagnose", "bravosite", "--lines", "50")).toContain("wp-rocket-php8");
+  });
+  it("routes cache flags to each layer", async () => {
+    const out = await run("cache", "clear", "alphasite", "--cdn", "--edge");
+    expect(out).toContain("site cache clear");
+    expect(out).toContain("CDN cache clear");
+    expect(out).toContain("edge cache clear");
+  });
+  it("reports blank health checks separately in the JSON output", async () => {
+    server.use(http.get("https://example-*.com/", () => HttpResponse.text("   ")));
+    const result = JSON.parse(
+      await run("health", "--json", "--only", "blank", "--concurrency", "1"),
+    );
+    expect(result).toHaveLength(3);
+    expect(result[0].category).toBe("blank");
+  });
+  it("propagates the SSH exit code and keeps the remote command intact", async () => {
+    const runner = new FakeSshRunner({ code: 3, stdout: "", stderr: "" });
+    const client = new KinstaClient({ apiKey: "fixture", companyId: "company" });
+    expect(await sshCommand(client, "bravosite", { runner, exec: "wp core version" })).toBe(3);
+    expect(runner.calls[0]?.command).toBe("wp core version");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sshCommand(client, "bravosite", { runner })).toBe(0);
+    expect(runner.calls[1]?.command).toBe("<shell>");
+  });
+});
