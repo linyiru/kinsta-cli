@@ -15,6 +15,30 @@ function makeClient(overrides: Partial<ConstructorParameters<typeof KinstaClient
 }
 
 describe("KinstaClient (replayed against recorded fixtures)", () => {
+  it("retries dropped reads but never replays a write on network failure", async () => {
+    let reads = 0;
+    let writes = 0;
+    const client = makeClient({
+      fetch: async (_url, init) => {
+        if (init?.method === "GET") {
+          if (++reads === 2) return Response.json({ company: { sites: [] } });
+        } else {
+          writes++;
+        }
+        throw new TypeError("fetch failed");
+      },
+    });
+    await expect(client.listSites()).resolves.toEqual([]);
+    await expect(client.restartPhp("test")).rejects.toThrow("fetch failed");
+    expect(reads).toBe(2);
+    expect(writes).toBe(1);
+  });
+
+  it("distinguishes absent log data from a clean log", async () => {
+    const client = makeClient({ fetch: async () => Response.json({ environment: {} }) });
+    await expect(client.getLogs("env")).rejects.toThrow("Missing log data");
+  });
+
   it("lists sites for the configured company", async () => {
     const client = makeClient();
     const sites = await client.listSites();

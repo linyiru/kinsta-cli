@@ -114,13 +114,26 @@ export class KinstaClient {
 
     let lastError: KinstaApiError | undefined;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      const response = await this.fetchImpl(url, {
-        method: options.method ?? "GET",
-        headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      });
-
-      const text = await response.text();
+      let response: Response;
+      let text: string;
+      try {
+        response = await this.fetchImpl(url, {
+          method: options.method ?? "GET",
+          headers,
+          body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        });
+        text = await response.text();
+      } catch (error) {
+        // A dropped read may be repeated. A write may already have landed.
+        if (
+          (options.method ?? "GET") !== "GET" ||
+          !(error instanceof TypeError) ||
+          attempt >= Math.min(this.maxRetries, 2)
+        )
+          throw error;
+        await this.sleep(this.baseDelayMs * 2 ** attempt);
+        continue;
+      }
       let body: unknown = undefined;
       if (text.length > 0) {
         try {
@@ -374,7 +387,8 @@ export class KinstaClient {
         search: opts.search,
       },
     });
-    const raw = data.environment?.container_info?.logs ?? "";
+    const raw = data.environment?.container_info?.logs;
+    if (typeof raw !== "string") throw new Error("Missing log data in Kinsta response");
     return raw.split("\n").filter((line) => line.trim().length > 0);
   }
 
