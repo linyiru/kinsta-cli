@@ -210,4 +210,65 @@ describe("php upgrade", () => {
       /Staging cache state changed.*Rollback verified/,
     );
   });
+  it.each([403, 503, 302])("stops on preflight HTTP %i before backup", async (status) => {
+    const r = rig();
+    r.probe.mockResolvedValueOnce(new Response("blocked", { status }));
+    await expect(r.run()).rejects.toThrow("HTTP " + status);
+    expect(r.writes).toEqual([]);
+  });
+  it("rejects a cached response on the cache-busted URL", async () => {
+    const r = rig();
+    const html = "<title>OK</title><body>cached</body>";
+    r.probe
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(new Response(html, { headers: { "x-kinsta-cache": "HIT" } }));
+    await expect(r.run()).rejects.toThrow(/served from cache/);
+    expect(r.writes).toHaveLength(0);
+  });
+  it("checks identity again after backup", async () => {
+    const r = rig();
+    vi.spyOn(r.client, "listEnvironments").mockResolvedValue([r.staging]);
+    await expect(r.run()).rejects.toThrow(/Environment changed/);
+    expect(r.versions).toHaveLength(0);
+  });
+  it("rejects a missing operation ID and does not overwrite another change", async () => {
+    const r = rig();
+    vi.spyOn(r.client, "setPhp").mockImplementation(async () => {
+      r.env.container_info!.php_engine_version = "php8.5";
+      return "";
+    });
+    await expect(r.run()).rejects.toThrow(/No PHP operation ID.*Unexpected PHP/);
+    expect(r.client.setPhp).toHaveBeenCalledTimes(1);
+  });
+  it("checks the resulting PHP version even when the API reports success", async () => {
+    const r = rig();
+    vi.spyOn(r.client, "setPhp").mockResolvedValue("change");
+    await expect(r.run()).rejects.toThrow(/Could not confirm PHP.*Source version/);
+    expect(r.client.setPhp).toHaveBeenCalledTimes(1);
+  });
+  it("never races a still-running operation", async () => {
+    const r = rig();
+    vi.spyOn(r.client, "setPhp").mockImplementation(async () => {
+      r.env.is_blocked = true;
+      throw new TypeError("fetch failed");
+    });
+    await expect(r.run()).rejects.toThrow(/Recovery unconfirmed.*still busy/);
+    expect(r.client.setPhp).toHaveBeenCalledTimes(1);
+  });
+  it("rejects a changed page title and tolerates a lost log read during rollback", async () => {
+    const r = rig();
+    const probe = r.probe.getMockImplementation()!;
+    r.probe.mockImplementation(async (input) =>
+      r.env.container_info?.php_engine_version === "php8.4"
+        ? new Response('<title>Offline</title><body><input name="log"></body>')
+        : probe(input),
+    );
+    vi.spyOn(r.client, "getLogs")
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce([]);
+    await expect(r.run()).rejects.toThrow(/Unexpected change in page titles.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+  });
 });
