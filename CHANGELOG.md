@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- `kinsta php upgrade <domains...>` checks exact live primary domains for
+  a PHP 8.2 to 8.4 migration. Use `--staging` for staging domains and
+  `--apply` to create a verified manual backup and perform the upgrade.
+- The upgrade checks ordinary and uncached pages, the login form, recent
+  PHP errors and the resulting engine version. Failed verification stops
+  the batch and attempts a PHP rollback without restoring the database.
+- `npm run coverage` measures source coverage and enforces minimum coverage
+  for the upgrade command. CI also installs the packaged CLI with strict
+  Node engine checks.
+
+### Fixed
+
+- Retry interrupted API reads without replaying writes on network failures.
+  Missing log data now raises an error during health verification.
+- Restore strict installation on Node 20 using the compatible Commander 14
+  release line.
+
 ## [0.4.0] - 2026-11-09
 
 ### Added
@@ -117,7 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Placeholder package to reserve the `kinsta-cli` name on npm.
 
-[Unreleased]: https://github.com/linyiru/kinsta-cli/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/linyiru/kinsta-cli/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/linyiru/kinsta-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/linyiru/kinsta-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/linyiru/kinsta-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/linyiru/kinsta-cli/compare/v0.1.1...v0.2.0
