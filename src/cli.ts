@@ -29,6 +29,7 @@ import { fixWpRocketCommand } from "./commands/fix.ts";
 import { healthCommand } from "./commands/health.ts";
 import { deleteSiteCommand } from "./commands/delete.ts";
 import { phpRestartCommand } from "./commands/php.ts";
+import { phpUpgradeCommand } from "./commands/php-upgrade.ts";
 import { sitesCommand } from "./commands/sites.ts";
 import { sshCommand } from "./commands/ssh.ts";
 import { wpCliCommand } from "./commands/wp.ts";
@@ -156,6 +157,15 @@ function buildProgram(): Command {
     });
 
   const php = program.command("php").description("PHP operations");
+  php
+    .command("upgrade")
+    .argument("<domains...>", "exact primary domains, processed in order")
+    .description("Preflight PHP 8.2 to 8.4, optionally apply with backup and rollback")
+    .option("--staging", "target staging domains only")
+    .option("--apply", "create a backup, upgrade and verify each environment")
+    .action(async (domains: string[], opts: { staging?: boolean; apply?: boolean }) => {
+      await phpUpgradeCommand(createClient(), domains, opts);
+    });
   php
     .command("restart")
     .argument("<site>", "site name or domain")

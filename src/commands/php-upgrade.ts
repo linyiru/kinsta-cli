@@ -1,0 +1,226 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { KinstaClient } from "../api.ts";
+import { awaitOperation } from "../operation.ts";
+import type { Environment, Site } from "../types.ts";
+
+interface UpgradeOptions {
+  staging?: boolean;
+  apply?: boolean;
+  fetch?: typeof globalThis.fetch;
+  pause?: (ms: number) => Promise<void>;
+}
+
+const target = "8.4";
+const source = "8.2";
+const version = (env: Environment) => env.container_info?.php_engine_version;
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function select(sites: Site[], domain: string, staging: boolean) {
+  const kind = staging ? "staging" : "live";
+  const matches = sites.flatMap((site) =>
+    site.environments
+      .filter((e) => e.name === kind && e.primaryDomain?.name.toLowerCase() === domain)
+      .map((env) => ({ site, env })),
+  );
+  const match = matches[0];
+  if (!match || matches.length !== 1 || match.site.status !== "live" || match.env.is_blocked) {
+    throw new Error(
+      `${domain}: expected one available ${kind} environment with this exact primary domain`,
+    );
+  }
+  if (version(match.env) === "php" + target) return match;
+  if (version(match.env) !== "php" + source) {
+    throw new Error(`${domain}: expected PHP ${source}, found ${version(match.env) ?? "unknown"}`);
+  }
+  const wp = match.env.wordpress_version ?? "";
+  const parts = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(wp);
+  if (!parts || Number(parts[1]) < 6 || (Number(parts[1]) === 6 && Number(parts[2]) < 7)) {
+    throw new Error(`${domain}: check WordPress compatibility first (${wp || "unknown version"})`);
+  }
+  return match;
+}
+
+// A cached homepage alone can hide a fatal. Never follow redirects to another site.
+async function probe(domain: string, fetchImpl: typeof fetch) {
+  const titles: string[] = [];
+  let bypassed = false;
+  for (const path of ["/", "/?kinstahealth=" + randomUUID(), "/wp-login.php"]) {
+    const res = await fetchImpl("https://" + domain + path, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+      headers: { "User-Agent": "kinsta-cli/health" },
+    });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      throw new Error(`${path}: HTTP ${res.status}`);
+    }
+    const html = await res.text();
+    if (path === "/") bypassed = res.headers.get("x-kinsta-cache")?.toUpperCase() === "BYPASS";
+    const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim();
+    if (
+      !title ||
+      !/<\/body>/i.test(html) ||
+      /PHP (?:fatal|parse) error|There has been a critical error|id=["']error-page["']/i.test(
+        html,
+      ) ||
+      (path === "/wp-login.php" && !/name=["']log["']/i.test(html))
+    ) {
+      throw new Error(`${path}: missing or unhealthy WordPress content`);
+    }
+    if (path.includes("?") && /^(HIT|STALE)$/i.test(res.headers.get("x-kinsta-cache") ?? "")) {
+      throw new Error("Origin check served from cache");
+    }
+    titles.push(title);
+  }
+  return { titles, bypassed };
+}
+
+function assertNoNewErrors(before: string[], after: string[]) {
+  const counts = new Map<string, number>();
+  for (const line of before) counts.set(line, (counts.get(line) ?? 0) + 1);
+  for (const line of after) {
+    const n = counts.get(line) ?? 0;
+    if (
+      !n &&
+      /(?:PHP )?(?:Fatal|Parse|Compile) error|Uncaught (?:TypeError|Error|Exception)/i.test(line)
+    ) {
+      throw new Error("New fatal error in the PHP log");
+    }
+    counts.set(line, n - 1);
+  }
+}
+
+async function upgrade(client: KinstaClient, site: Site, env: Environment, opts: UpgradeOptions) {
+  const domain = env.primaryDomain!.name;
+  const pause = opts.pause ?? sleep;
+  const fetchImpl = opts.fetch ?? globalThis.fetch;
+  const optOut = env.is_opt_out_from_automatic_php_update;
+  console.log(`${domain} (${env.name}) ${version(env)} → php${target}`);
+  if (version(env) === "php" + target) {
+    console.log("Already at target");
+    return;
+  }
+  async function current() {
+    const fresh = (await client.listEnvironments(site.id)).find((e) => e.id === env.id);
+    if (
+      !fresh ||
+      fresh.name !== env.name ||
+      fresh.primaryDomain?.name !== domain ||
+      fresh.wordpress_version !== env.wordpress_version
+    )
+      throw new Error("Environment changed during upgrade");
+    return fresh;
+  }
+  async function waitForVersion(want: string) {
+    for (let i = 0; i < 10; i++) {
+      const latest = await current();
+      if (!latest.is_blocked && version(latest) === "php" + want) return;
+      await pause(3000);
+    }
+    throw new Error("Could not confirm PHP " + want);
+  }
+  const logs = () => client.getLogs(env.id, { lines: 500 });
+  const prior = await logs();
+  const baseline = await probe(domain, fetchImpl);
+  const before = await logs();
+  assertNoNewErrors(prior, before);
+  const backups = await client.listBackups(env.id);
+  if (!opts.apply) {
+    console.log("Preflight passed. No changes. Use --apply to run.");
+    return;
+  }
+  const tag = "php84-" + randomUUID().slice(0, 8);
+  await awaitOperation(client, await client.createManualBackup(env.id, tag), "backup " + tag, {
+    intervalMs: 5000,
+    maxAttempts: 180,
+  });
+  const found = (await client.listBackups(env.id)).some(
+    (b) => b.type === "manual" && b.note === tag && b.id && !backups.some((old) => old.id === b.id),
+  );
+  if (!found) throw new Error("New manual backup not confirmed. PHP unchanged.");
+  const ready = await current();
+  if (
+    ready.is_blocked ||
+    version(ready) !== "php" + source ||
+    ready.is_opt_out_from_automatic_php_update !== optOut
+  ) {
+    throw new Error("Environment settings changed during backup");
+  }
+  async function change(want: string) {
+    const op = await client.setPhp(env.id, want, optOut);
+    if (!op) throw new Error("No PHP operation ID");
+    console.log(`PHP ${want} requested (${op})`);
+    await awaitOperation(client, op, "PHP " + want, { intervalMs: 4000, maxAttempts: 90 });
+    await waitForVersion(want);
+  }
+  async function verify(want: string, previous: string[]) {
+    // Standard staging has no CDN/edge and normally bypasses page caching.
+    // Kinsta accepts a purge in that case, then fails it asynchronously.
+    const standard = env.name === "staging" && env.is_premium === false;
+    const skipPurge = standard && baseline.bypassed;
+    if (!skipPurge) {
+      const purge = standard
+        ? await client.clearCache(env.id)
+        : await client.clearAllCaches(env.id);
+      await awaitOperation(client, purge, "clear caches", { maxAttempts: 60 });
+    }
+    for (let i = 0; i < 3; i++) {
+      try {
+        const { titles, bypassed } = await probe(domain, fetchImpl);
+        if (skipPurge && !bypassed) throw new Error("Staging cache state changed");
+        if (titles.some((t, j) => t !== baseline.titles[j]))
+          throw new Error("Unexpected change in page titles");
+        break;
+      } catch (error) {
+        if (i === 2) throw error;
+        await pause(4000);
+      }
+    }
+    await pause(3000);
+    assertNoNewErrors(previous, await logs());
+    await waitForVersion(want);
+    console.log(
+      `${domain}: verified PHP ${want}, homepage, uncached homepage, login and new log entries`,
+    );
+  }
+  try {
+    await change(target);
+    await verify(target, before);
+  } catch (error) {
+    // A failed operation can still have changed PHP. Check before issuing a compensating write.
+    let status: string;
+    try {
+      const state = await current();
+      if (state.is_blocked)
+        throw new Error("Environment still busy. Check the pending operation.", { cause: error });
+      if (version(state) === "php" + target) {
+        console.error(`${domain}: ${message(error)}. Rolling back PHP.`);
+        const rollbackLogs = await logs().catch(() => before);
+        await change(source);
+        await verify(source, rollbackLogs);
+        status = "Rollback verified";
+      } else if (version(state) === "php" + source) {
+        status = "Source version still reported. Check any pending operation.";
+      } else throw new Error("Unexpected PHP version", { cause: error });
+    } catch (recovery) {
+      throw new Error(
+        `${domain}: ${message(error)}. Recovery unconfirmed: ${message(recovery)}. Backup ${tag}`,
+        { cause: recovery },
+      );
+    }
+    throw new Error(`${domain}: ${message(error)}. ${status}`, { cause: error });
+  }
+}
+
+export async function phpUpgradeCommand(
+  client: KinstaClient,
+  domains: string[],
+  opts: UpgradeOptions = {},
+) {
+  const sites = await client.listSites();
+  const entries = [...new Set(domains.map((d) => d.toLowerCase()))].map((d) =>
+    select(sites, d, !!opts.staging),
+  );
+  for (const { site, env } of entries) await upgrade(client, site, env, opts);
+}

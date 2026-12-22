@@ -1,0 +1,213 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { KinstaClient } from "../src/api.ts";
+import { phpUpgradeCommand } from "../src/commands/php-upgrade.ts";
+import type { Environment, Site } from "../src/types.ts";
+
+const live = "example.test";
+const stage = "test.example.test";
+
+const ok = (v: unknown) => Response.json(v);
+
+function rig() {
+  const writes: string[] = [];
+  const versions: string[] = [];
+  const env: Environment = {
+    name: "live",
+    display_name: "Live",
+    id: "live-id",
+    wordpress_version: "7.1.5",
+    primaryDomain: { id: "primary", name: live, type: "live" },
+    container_info: { id: "box", php_engine_version: "php8.2" },
+    is_opt_out_from_automatic_php_update: true,
+  };
+  const staging: Environment = {
+    ...structuredClone(env),
+    id: "test-id",
+    name: "staging",
+    primaryDomain: { id: "stg", name: stage, type: "staging" },
+  };
+  const site: Site = {
+    id: "site",
+    name: "example",
+    display_name: "Example",
+    status: "live",
+    environments: [env, staging],
+  };
+  const flags = {
+    backup: true,
+    badPage: false,
+    fatal: false,
+    busy: false,
+    timeout: false,
+    failRollback: false,
+    cacheBypass: false,
+    cacheEnabledAfter: false,
+  };
+  let tag = "";
+  let latest = env;
+  const api: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname.slice(3);
+    const payload = JSON.parse(String(init?.body ?? "{}"));
+    if (path === "/sites") return ok({ company: { sites: [site] } });
+    if (path === "/sites/site/environments") return ok({ site });
+    if (path.startsWith("/operations/"))
+      return ok({ status: flags.timeout ? 202 : 200, message: "OK" });
+    if (path.endsWith("/logs")) {
+      const logs =
+        "PHP Fatal error: old\n" +
+        (flags.fatal && versions.includes("8.4") ? "PHP Fatal error: new" : "");
+      return ok({ environment: { container_info: { logs } } });
+    }
+    if (path.endsWith("/backups")) {
+      return ok({
+        environment: {
+          backups: flags.backup && tag ? [{ type: "manual", id: "new", note: tag }] : [],
+        },
+      });
+    }
+    writes.push(path);
+    if (path.endsWith("/manual-backups")) {
+      tag = payload.tag;
+      if (flags.busy) env.is_blocked = true;
+      return ok({ operation_id: "backup" });
+    }
+    if (path === "/sites/tools/modify-php-version") {
+      expect(init?.method).toBe("PUT");
+      latest = site.environments.find((x) => x.id === payload.environment_id)!;
+      expect(payload.is_opt_out_from_automatic_php_update).toEqual(
+        latest.is_opt_out_from_automatic_php_update ?? undefined,
+      );
+      versions.push(payload.php_version);
+      if (flags.failRollback && payload.php_version === "8.2")
+        return Response.json({ message: "rejected" }, { status: 400 });
+      latest.container_info!.php_engine_version = "php" + payload.php_version;
+      return ok({ operation_id: "change" });
+    }
+    if (path.endsWith("/clear-all-cache") || path.endsWith("/clear-cache"))
+      return ok({ operation_id: "clear" });
+    throw Error("Unexpected API request " + path);
+  };
+  const client = new KinstaClient({
+    apiKey: "fixture",
+    companyId: "test",
+    fetch: api,
+    sleep: async () => {},
+  });
+  const probe = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+    if (
+      flags.badPage &&
+      latest.container_info?.php_engine_version === "php8.4" &&
+      String(input).includes("kinstahealth")
+    )
+      return new Response("   ");
+    const cached =
+      flags.cacheEnabledAfter && latest.container_info?.php_engine_version === "php8.4";
+    return new Response('<title>site</title><body><input name="log"></body>', {
+      headers: { "x-kinsta-cache": flags.cacheBypass && !cached ? "BYPASS" : "MISS" },
+    });
+  });
+  const run = (domains = [live], isStage = false, apply = true) =>
+    phpUpgradeCommand(client, domains, {
+      fetch: probe,
+      staging: isStage,
+      apply,
+      pause: async () => {},
+    });
+  return { run, flags, writes, versions, env, staging, probe, site, client };
+}
+
+describe("php upgrade", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  it("preflights without writing by default", async () => {
+    const r = rig();
+    await r.run([live], false, false);
+    expect(r.writes).toEqual([]);
+    expect(r.probe).toHaveBeenCalledTimes(3);
+  });
+  it("requires exact primary domains and validates all before writing", async () => {
+    const r = rig();
+    await expect(r.run([live, "example"])).rejects.toThrow(/exact/);
+    await expect(r.run([stage])).rejects.toThrow(/exact/);
+    await expect(r.run([live], true)).rejects.toThrow(/exact/);
+    expect(r.writes).toEqual([]);
+  });
+  it("skips the target, rejects downgrades and incompatible core", async () => {
+    const r = rig();
+    r.env.container_info!.php_engine_version = "php8.4";
+    await r.run();
+    r.env.container_info!.php_engine_version = "php8.5";
+    await expect(r.run()).rejects.toThrow(/expected PHP/);
+    r.env.container_info!.php_engine_version = "php8.2";
+    r.env.wordpress_version = "6.6.2";
+    await expect(r.run()).rejects.toThrow(/compatibility/);
+    expect(r.writes).toHaveLength(0);
+  });
+  it("backs up and changes staging only, preserves opt-out and ignores stale errors", async () => {
+    const r = rig();
+    await r.run([stage, stage], true);
+    expect(r.versions).toEqual(["8.4"]);
+    expect(r.env.container_info?.php_engine_version).toEqual("php8.2");
+    expect(r.staging.container_info?.php_engine_version).toEqual("php8.4");
+    expect(r.writes).toEqual([
+      "/sites/environments/test-id/manual-backups",
+      "/sites/tools/modify-php-version",
+      "/sites/environments/test-id/clear-all-cache",
+    ]);
+  });
+  it.each(["backup", "timeout", "busy"] as const)(
+    "does not change PHP on %s failure",
+    async (flag) => {
+      const r = rig();
+      r.flags[flag] = flag !== "backup";
+      await expect(r.run()).rejects.toThrow();
+      expect(r.versions).toEqual([]);
+    },
+  );
+  it.each(["fatal", "badPage"] as const)(
+    "rolls back on %s and stops before the next site",
+    async (flag) => {
+      const r = rig();
+      const next = structuredClone(r.site);
+      next.id = "next";
+      next.environments[0]!.primaryDomain!.name = "next.test";
+      r.site.environments.push({ ...next.environments[0]!, id: "next-id" });
+      r.flags[flag] = true;
+      r.env.is_opt_out_from_automatic_php_update = null;
+      await expect(r.run([live, "next.test"])).rejects.toThrow(/Rollback verified/);
+      expect(r.versions).toEqual(["8.4", "8.2"]);
+      expect(r.writes.filter((p) => p.includes("clear-all-cache"))).toHaveLength(2);
+    },
+  );
+  it("does not claim recovery on a rejected rollback", async () => {
+    const r = rig();
+    r.flags.failRollback = true;
+    r.flags.fatal = true;
+    await expect(r.run()).rejects.toThrow(/Recovery unconfirmed/);
+  });
+  it("avoids the unsupported purge on uncached standard staging", async () => {
+    const r = rig();
+    r.staging.is_premium = false;
+    r.flags.cacheBypass = true;
+    await r.run([stage], true);
+    expect(r.writes).toHaveLength(2);
+    expect(r.probe).toHaveBeenCalledTimes(6);
+  });
+  it("only purges page cache on cached standard staging", async () => {
+    const r = rig();
+    r.staging.is_premium = false;
+    await r.run([stage], true);
+    expect(r.writes.at(-1)).toBe("/sites/tools/clear-cache");
+  });
+  it("rolls back if the staging cache stops bypassing", async () => {
+    const r = rig();
+    r.staging.is_premium = false;
+    r.flags.cacheBypass = true;
+    r.flags.cacheEnabledAfter = true;
+    await expect(r.run([stage], true)).rejects.toThrow(
+      /Staging cache state changed.*Rollback verified/,
+    );
+  });
+});

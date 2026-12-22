@@ -40,6 +40,7 @@ kinsta analytics <site>          Traffic & usage analytics (visits, bandwidth, t
 kinsta diagnose <site>           Read the error log and identify the likely cause of a fatal
 kinsta cache clear <site>        Clear the site cache (--cdn, --edge for those layers)
 kinsta php restart <site>        Restart PHP (clears OPcache)
+kinsta php upgrade <domains...>  Preflight PHP 8.2 to 8.4, use --apply to upgrade
 kinsta ssh <site>                Open an SSH shell (--info to print details, --exec to run one command)
 kinsta wp <site> <command...>    Run a single WP-CLI command via the Kinsta API (no SSH)
 kinsta fix wp-rocket [site]      Deactivate the wp-rocket PHP 8 fatal, restart PHP, clear cache
@@ -97,6 +98,31 @@ kinsta analytics example.com -m all --from 2025-08-01 --to 2025-08-20 --json
 # Fleet-wide one-line summary per site
 kinsta analytics --all -m usage response-codes
 ```
+
+### PHP 8.2 to 8.4
+
+Use exact primary domains. The default target is live. Select staging explicitly with
+`--staging` and its own primary domain. Without `--apply` the command only runs read checks.
+
+```bash
+kinsta php upgrade --staging stg-example-test.kinsta.cloud
+kinsta php upgrade --staging --apply stg-example-test.kinsta.cloud
+# Test the site's forms, custom integrations and checkout separately on staging.
+kinsta php upgrade example.com
+kinsta php upgrade --apply example.com example.org
+```
+
+The command skips PHP 8.4, rejects other source versions, and requires WordPress 6.7
+or newer. It checks the homepage with and without a cache-busting query, the default
+login form and recent PHP errors. Redirects or protected login pages require individual
+review. Each change waits for a new tagged manual backup to appear in Kinsta, checks
+the environment again, changes PHP, clears caches, and verifies the version and
+health checks. An explicit automatic-update preference is carried forward.
+
+If verification fails after the switch, the command attempts to switch PHP back
+to 8.2 and recheck the site. It leaves files, orders and the database in place.
+The first failure stops the batch. Check MyKinsta for pending actions before retrying
+an interrupted operation or one with an unconfirmed result.
 
 ### Analytics metrics
 
