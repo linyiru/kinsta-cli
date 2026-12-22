@@ -29,5 +29,9 @@ jobs:
       - name: Verify (format, lint, typecheck, test)
         run: npm run check
 
+      - name: Verify coverage
+        if: matrix.node-version == 22
+        run: npm run coverage
+
       - name: Build
         run: npm run build

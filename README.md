@@ -268,6 +268,7 @@ npm run lint        # oxlint
 npm run format      # oxfmt
 npm test            # vitest (MSW-backed, VCR-style fixtures)
 npm run check       # format:check + lint + typecheck + test
+npm run coverage    # V8 reports in coverage/ and PHP upgrade coverage thresholds
 ```
 
 Tests replay **de-identified** recorded API responses (`test/fixtures/`) through
