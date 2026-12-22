@@ -145,6 +145,29 @@ describe("php upgrade", () => {
     await expect(r.run()).rejects.toThrow(/compatibility/);
     expect(r.writes).toHaveLength(0);
   });
+  it("does not infer missing PHP or WordPress versions", async () => {
+    const r = rig();
+    delete r.env.wordpress_version;
+    await expect(r.run()).rejects.toThrow(/unknown version/);
+    delete r.env.container_info;
+    await expect(r.run()).rejects.toThrow(/found unknown/);
+    expect(r.writes).toHaveLength(0);
+  });
+  it("rejects a pre-existing backup even if its label matches", async () => {
+    const r = rig();
+    const list = r.client.listBackups.bind(r.client);
+    vi.spyOn(r.client, "listBackups")
+      .mockResolvedValueOnce([{ id: "new", type: "manual", created_at: 1 }])
+      .mockImplementation(list);
+    await expect(r.run()).rejects.toThrow(/backup not confirmed/);
+    expect(r.versions).toHaveLength(0);
+  });
+  it("reports a non-Error rejection without a second write", async () => {
+    const r = rig();
+    vi.spyOn(r.client, "setPhp").mockRejectedValue("connection lost");
+    await expect(r.run()).rejects.toThrow(/connection lost.*Source version/);
+    expect(r.client.setPhp).toHaveBeenCalledTimes(1);
+  });
   it("backs up and changes staging only, preserves opt-out and ignores stale errors", async () => {
     const r = rig();
     await r.run([stage, stage], true);
