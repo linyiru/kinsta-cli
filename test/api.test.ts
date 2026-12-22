@@ -238,3 +238,36 @@ describe("KinstaClient (replayed against recorded fixtures)", () => {
     expect(result.status).toBe(202);
   });
 });
+
+describe("PHP migration API", () => {
+  it("lists manual backups and clears caches on the selected environment", async () => {
+    const backup = { id: "backup", note: "before", type: "manual", created_at: 1700000000000 };
+    server.use(
+      http.get(`${BASE}/sites/environments/env/backups`, () =>
+        HttpResponse.json({ environment: { backups: [backup] } }),
+      ),
+      http.post(`${BASE}/sites/environments/env/clear-all-cache`, () =>
+        HttpResponse.json({ operation_id: "clear" }, { status: 202 }),
+      ),
+    );
+    const client = makeClient();
+    expect(await client.listBackups("env")).toEqual([backup]);
+    expect(await client.clearAllCaches("env")).toBe("clear");
+  });
+
+  it.each([true, false, null])("sends the PHP branch and preserves opt-out %s", async (optOut) => {
+    let body: unknown;
+    server.use(
+      http.put(`${BASE}/sites/tools/modify-php-version`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ operation_id: "change" }, { status: 202 });
+      }),
+    );
+    expect(await makeClient().setPhp("env", "8.4", optOut)).toBe("change");
+    expect(body).toStrictEqual({
+      environment_id: "env",
+      php_version: "8.4",
+      ...(optOut === null ? {} : { is_opt_out_from_automatic_php_update: optOut }),
+    });
+  });
+});

@@ -20,6 +20,7 @@ export interface Environment {
   display_name: string;
   is_premium?: boolean;
   is_blocked?: boolean;
+  is_opt_out_from_automatic_php_update?: boolean | null;
   id_edge_cache?: string;
   cdn_cache_id?: string;
   web_root?: string;
@@ -36,6 +37,13 @@ export interface Site {
   display_name: string;
   status?: string;
   environments: Environment[];
+}
+
+export interface EnvironmentBackup {
+  id: string;
+  type: string;
+  note?: string;
+  created_at: number;
 }
 
 /** Response of GET /sites/{site_id}/environments/{env_id}/ssh/config */

@@ -4,6 +4,7 @@ import type {
   DnsZone,
   DomainRecords,
   Environment,
+  EnvironmentBackup,
   OperationStatus,
   Site,
   SiteDomain,
@@ -218,6 +219,33 @@ export class KinstaClient {
     const data = await this.request<{ operation_id: string }>(
       `/sites/environments/${envId}/manual-backups`,
       { method: "POST", body: { tag } },
+    );
+    return data.operation_id;
+  }
+
+  async listBackups(envId: string): Promise<EnvironmentBackup[]> {
+    const data = await this.request<{ environment: { backups: EnvironmentBackup[] } }>(
+      `/sites/environments/${envId}/backups`,
+    );
+    return data.environment.backups;
+  }
+
+  async setPhp(envId: string, version: string, optOut?: boolean | null): Promise<string> {
+    const data = await this.request<{ operation_id: string }>("/sites/tools/modify-php-version", {
+      method: "PUT",
+      body: {
+        environment_id: envId,
+        php_version: version,
+        is_opt_out_from_automatic_php_update: optOut ?? undefined,
+      },
+    });
+    return data.operation_id;
+  }
+
+  async clearAllCaches(envId: string): Promise<string> {
+    const data = await this.request<{ operation_id: string }>(
+      `/sites/environments/${envId}/clear-all-cache`,
+      { method: "POST" },
     );
     return data.operation_id;
   }
