@@ -35,3 +35,11 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Smoke test packaged CLI
+        run: |
+          package=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          dest=$(mktemp -d)
+          npm install --prefix "$dest" --engine-strict --no-audit --no-fund --ignore-scripts "$RUNNER_TEMP/$package"
+          test "$("$dest/node_modules/.bin/kinsta" --version)" = "$(node -p "require('./package.json').version")"
+          "$dest/node_modules/.bin/kinsta" php upgrade --help
