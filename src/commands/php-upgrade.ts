@@ -11,6 +11,7 @@ interface UpgradeOptions {
   apply?: boolean;
   wpsHideLogin?: boolean;
   verifyWordpress?: string;
+  expectHome301?: string;
   woocommerce?: boolean;
   runner?: SshRunner;
   fetch?: typeof globalThis.fetch;
@@ -113,10 +114,17 @@ async function probe(domain: string, opts: UpgradeOptions) {
       signal: AbortSignal.timeout(20_000),
       headers: { "User-Agent": "kinsta-cli/health" },
     });
+    if (path === "/") bypassed = res.headers.get("x-kinsta-cache")?.toUpperCase() === "BYPASS";
+    const redirect = path === "/" && opts.expectHome301;
     const masked = opts.wpsHideLogin && path === "/wp-login.php";
-    if (masked || res.status !== 200) {
+    if (redirect || masked || res.status !== 200) {
       // A cloned stream can defer cancellation until the other reader finishes.
       void res.body?.cancel().catch(() => {});
+      if (redirect) {
+        if (res.status !== 301 || res.headers.get("location") !== redirect)
+          throw new Error("Expected HTTP 301 to the specified homepage destination");
+        continue;
+      }
       if (!masked) throw new Error(`${path}: HTTP ${res.status}`);
       if (res.status !== 404)
         throw new Error(`Expected hidden login to return HTTP 404, got ${res.status}`);
@@ -149,7 +157,6 @@ async function probe(domain: string, opts: UpgradeOptions) {
     ) {
       throw new Error(path + ": PHP diagnostic in page HTML");
     }
-    if (path === "/") bypassed = res.headers.get("x-kinsta-cache")?.toUpperCase() === "BYPASS";
     const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim();
     if (
       !title ||
@@ -193,6 +200,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   const domain = env.primaryDomain!.name;
   const pause = opts.pause ?? sleep;
   const optOut = env.is_opt_out_from_automatic_php_update;
+  const verifyInstall = opts.verifyWordpress || opts.expectHome301;
   console.log(`${domain} (${env.name}) ${version(env)} → php${target}`);
   if (version(env) === "php" + target) {
     console.log("Already at target");
@@ -206,7 +214,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
       fresh.primaryDomain?.name !== domain ||
       (fresh.wordpress_version !== env.wordpress_version &&
         (!opts.verifyWordpress || fresh.wordpress_version !== opts.verifyWordpress)) ||
-      (opts.verifyWordpress && fresh.web_root !== env.web_root)
+      (verifyInstall && fresh.web_root !== env.web_root)
     )
       throw new Error("Environment changed during upgrade");
     return fresh;
@@ -222,13 +230,17 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   const logs = () => client.getLogs(env.id, { lines: 500 });
   const health = async (want: string) => {
     const result = await probe(domain, opts);
-    if (opts.wpsHideLogin || opts.verifyWordpress) {
+    if (opts.wpsHideLogin || verifyInstall) {
       await checkAdmin(client, site, env, opts, want);
     }
     return result;
   };
   const prior = await logs();
   const baseline = await health(source);
+  function checkTitles(titles: string[]) {
+    if (titles.some((t, j) => t !== baseline.titles[j]))
+      throw new Error("Unexpected change in page titles");
+  }
   const before = await logs();
   assertNoNewErrors(prior, before);
   const backups = await client.listBackups(env.id);
@@ -255,7 +267,9 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   }
   // The API may still report the previous release after a WordPress update.
   // Check the installation again after the backup, before requesting a PHP switch.
-  if (opts.verifyWordpress) await checkAdmin(client, site, ready, opts, source);
+  if (opts.expectHome301) checkTitles((await probe(domain, opts)).titles);
+  if (verifyInstall) await checkAdmin(client, site, ready, opts, source);
+  if (opts.expectHome301) assertNoNewErrors(before, await logs());
   async function change(want: string) {
     const op = await client.setPhp(env.id, want, optOut);
     if (!op) throw new Error("No PHP operation ID");
@@ -278,8 +292,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
       try {
         const { titles, bypassed } = await health(want);
         if (skipPurge && !bypassed) throw new Error("Staging cache state changed");
-        if (titles.some((t, j) => t !== baseline.titles[j]))
-          throw new Error("Unexpected change in page titles");
+        checkTitles(titles);
         break;
       } catch (error) {
         if (i === 2) throw error;
@@ -290,7 +303,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     assertNoNewErrors(previous, await logs());
     await waitForVersion(want);
     console.log(
-      `${domain}: verified PHP ${want}, homepage, uncached homepage, ${opts.wpsHideLogin ? "hidden login status, REST index, WP-CLI admin runtime" : "login"}${opts.woocommerce ? ", WooCommerce product list" : ""} and new log entries`,
+      `${domain}: verified PHP ${want}, ${opts.expectHome301 ? "homepage 301" : "homepage"}, uncached homepage, ${opts.wpsHideLogin ? "hidden login status, REST index, WP-CLI admin runtime" : "login"}${opts.woocommerce ? ", WooCommerce product list" : ""} and new log entries`,
     );
   }
   try {
@@ -329,6 +342,18 @@ export async function phpUpgradeCommand(
 ) {
   const from = opts.from ?? "8.2";
   if (from !== "8.2" && from !== "8.3") throw new Error("--from must be 8.2 or 8.3");
+  const destination = opts.expectHome301;
+  if (destination !== undefined) {
+    if (
+      !/^https:\/\/[^/?#@]+\/[^?#]*$/.test(destination) ||
+      !URL.canParse(destination) ||
+      new URL(destination).href !== destination ||
+      domains.some((d) => destination === `https://${d.toLowerCase()}/`)
+    )
+      throw new Error(
+        "--expect-home-301 requires a different canonical HTTPS URL with a path and no credentials, query or fragment",
+      );
+  }
   const plan: UpgradePlan = { ...opts, from };
   const sites = await client.listSites();
   const entries = [...new Set(domains.map((d) => d.toLowerCase()))].map((d) =>

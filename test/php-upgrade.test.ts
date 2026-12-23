@@ -165,6 +165,29 @@ function hiddenRig() {
   return { ...r, runHidden, controls, admin, config };
 }
 
+const destination = "https://other.test/new/";
+
+function redirectRig() {
+  const r = hiddenRig();
+  const home = vi.fn(() => Response.redirect(destination, 301));
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    expect(init?.redirect).toBe("manual");
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://" + live);
+    return url.pathname === "/" && !url.search ? home() : r.probe(input);
+  };
+  const runRedirect = () =>
+    phpUpgradeCommand(r.client, [live], {
+      apply: true,
+      expectHome301: destination,
+      wpsHideLogin: true,
+      runner: { run: r.admin, shell: vi.fn() },
+      fetch,
+      pause: async () => {},
+    });
+  return { ...r, home, runRedirect };
+}
+
 function catalog(products: unknown, total: string, cache = "BYPASS") {
   return Response.json(products, { headers: { "x-wp-total": total, "x-kinsta-cache": cache } });
 }
@@ -194,6 +217,94 @@ describe("php upgrade", () => {
     await r.run([live], false, false);
     expect(r.writes).toEqual([]);
     expect(r.probe).toHaveBeenCalledTimes(3);
+  });
+  it.each([
+    "",
+    "/new",
+    "http://other.test/",
+    "https://user@other.test/",
+    "https://bad host/",
+    "https://other.test/../",
+    "https://other.test/?a",
+    "https://other.test/#x",
+    "https://example.test/",
+  ])(
+    "rejects an invalid or looping homepage destination %s before any request",
+    async (expectHome301) => {
+      const r = rig();
+      const list = vi.spyOn(r.client, "listSites");
+      await expect(phpUpgradeCommand(r.client, [live], { expectHome301 })).rejects.toThrow(
+        /--expect-home-301/,
+      );
+      expect(list).not.toHaveBeenCalled();
+    },
+  );
+  it("rejects a homepage 301 by default", async () => {
+    const r = rig();
+    r.probe.mockResolvedValueOnce(Response.redirect(destination, 301));
+    await expect(r.run()).rejects.toThrow(/HTTP 301/);
+    expect(r.writes).toEqual([]);
+  });
+  it("requires an admin check for a configured 301 even with a public login", async () => {
+    const r = rig();
+    r.probe.mockResolvedValueOnce(Response.redirect(destination, 301));
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        fetch: r.probe,
+        apply: true,
+        expectHome301: destination,
+      }),
+    ).rejects.toThrow(/WordPress root/);
+    expect(r.probe).toHaveBeenCalledTimes(3);
+    expect(r.writes).toEqual([]);
+  });
+  it("rejects a redirect on the uncached probe even when its target matches", async () => {
+    const r = redirectRig();
+    r.probe.mockResolvedValueOnce(Response.redirect(destination, 301));
+    await expect(r.runRedirect()).rejects.toThrow(/kinstahealth=.*HTTP 301/);
+    expect(r.writes).toEqual([]);
+  });
+  it("checks a configured homepage 301 at each step without visiting the destination", async () => {
+    const r = redirectRig();
+    await r.runRedirect();
+    expect(r.home).toHaveBeenCalledTimes(3);
+    expect(r.admin).toHaveBeenCalledTimes(3);
+    expect(r.versions).toEqual(["8.4"]);
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("homepage 301"));
+  });
+  it.each([200, 302, 308, 301])(
+    "blocks mismatched or missing Location on HTTP %i",
+    async (status) => {
+      const r = redirectRig();
+      r.home.mockResolvedValueOnce(
+        new Response(null, { status, headers: status === 301 ? {} : { Location: destination } }),
+      );
+      await expect(r.runRedirect()).rejects.toThrow(/Expected HTTP 301/);
+      expect(r.writes).toEqual([]);
+    },
+  );
+  it("rechecks the exact 301 path after backup before switching", async () => {
+    const r = redirectRig();
+    r.home
+      .mockResolvedValueOnce(Response.redirect(destination, 301))
+      .mockResolvedValueOnce(Response.redirect(destination + "more", 301));
+    await expect(r.runRedirect()).rejects.toThrow(/Expected HTTP 301/);
+    expect(r.versions).toEqual([]);
+    expect(r.writes).toHaveLength(1);
+  });
+  it("restores PHP if the redirect changes on the new version", async () => {
+    const r = redirectRig();
+    r.home.mockImplementation(() =>
+      Response.redirect(r.versions.at(-1) === "8.4" ? "https://other.test/new" : destination, 301),
+    );
+    await expect(r.runRedirect()).rejects.toThrow(/Expected HTTP 301.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+  });
+  it("still rolls back if the uncached homepage fails behind an expected 301", async () => {
+    const r = redirectRig();
+    r.flags.badPage = true;
+    await expect(r.runRedirect()).rejects.toThrow(/unhealthy.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
   });
   it("requires an explicit 8.3 source and rejects a mixed batch before any backup", async () => {
     const r = rig();
