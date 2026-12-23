@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `kinsta php upgrade --verify-wordpress <version>` checks the installed version
+  and database schema over SSH when Kinsta still reports a previous release.
 - `kinsta php upgrade --woocommerce` checks the public Store API product list
   before changing PHP and after each switch or rollback, including empty stores.
 - `kinsta php upgrade --wps-hide-login` verifies a hidden default login with

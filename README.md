@@ -126,6 +126,14 @@ to 8.2 and recheck the site. It leaves files, orders and the database in place.
 The first failure stops the batch. Check MyKinsta for pending actions before retrying
 an interrupted operation or one with an unconfirmed result.
 
+If Kinsta still lists an older WordPress version after a core update, run
+`kinsta php upgrade --verify-wordpress 7.2 example.com` with the exact version
+you installed. This checks the WordPress admin runtime over SSH, including the
+home domain, database schema and PHP version. WordPress 6.7 or newer is still
+required. Keep the flag when adding `--apply`. The command repeats the SSH check
+after the backup and verifies the runtime after a PHP switch or rollback.
+It does not install WordPress or run a database migration.
+
 For sites using WPS Hide Login, run the staging preflight with
 `kinsta php upgrade --staging --wps-hide-login stg-example-test.kinsta.cloud`.
 Use the same flag for the upgrade and for live preflight. It requires HTTP 404 at

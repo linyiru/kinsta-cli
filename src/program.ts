@@ -123,11 +123,21 @@ export function buildProgram(): Command {
       "require a hidden default login, the public REST index and WP-CLI admin checks over SSH",
     )
     .option("--woocommerce", "check the uncached public WooCommerce Store API product list")
+    .option(
+      "--verify-wordpress <version>",
+      "confirm the exact installed WordPress version and database schema over SSH",
+    )
     .option("--apply", "create a backup, upgrade and verify each environment")
     .action(
       async (
         domains: string[],
-        opts: { staging?: boolean; apply?: boolean; wpsHideLogin?: boolean; woocommerce?: boolean },
+        opts: {
+          staging?: boolean;
+          apply?: boolean;
+          wpsHideLogin?: boolean;
+          woocommerce?: boolean;
+          verifyWordpress?: string;
+        },
       ) => {
         await phpUpgradeCommand(createClient(), domains, opts);
       },

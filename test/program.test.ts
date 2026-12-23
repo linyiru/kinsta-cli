@@ -47,6 +47,15 @@ describe("CLI dispatch", () => {
       run("php", "upgrade", "--staging", "--wps-hide-login", env.primaryDomain.name),
     ).rejects.toThrow(/Expected hidden login/);
   });
+  it("passes the expected WordPress version to the PHP upgrade preflight", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    env.wordpress_version = "7.2";
+    server.use(http.get(BASE + "/sites", () => HttpResponse.json(fixture)));
+    await expect(
+      run("php", "upgrade", "--staging", "--verify-wordpress", "6.5", env.primaryDomain.name),
+    ).rejects.toThrow(/compatibility.*6.5/);
+  });
   it("stops the staging preflight when --woocommerce encounters a broken catalog", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;
