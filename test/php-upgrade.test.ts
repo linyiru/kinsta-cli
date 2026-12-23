@@ -511,6 +511,48 @@ describe("php upgrade", () => {
     r.flags.fatal = true;
     await expect(r.run()).rejects.toThrow(/Recovery unconfirmed/);
   });
+  it("rolls back when only the normal homepage prints PHP deprecations above valid HTML", async () => {
+    const r = rig();
+    const probe = r.probe.getMockImplementation()!;
+    r.probe.mockImplementation(async (input) => {
+      const response = await probe(input);
+      if (
+        String(input) !== `https://${live}/` ||
+        r.env.container_info?.php_engine_version !== "php8.4"
+      )
+        return response;
+      const message =
+        "<br />\n<b>Deprecated</b>:  Implicitly marking parameter as nullable in <b>/site/plugin.php</b> on line <b>12</b><br />\n";
+      return new Response(message.repeat(2) + (await response.text()), {
+        headers: response.headers,
+      });
+    });
+    await expect(r.run()).rejects.toThrow(/PHP diagnostic.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+  });
+  it.each([
+    "<b>Warning</b>:  Example in <b>/site/theme.php</b> on line <b>12</b>",
+    "<b>Notice</b>:  Example in <b>/site/loader.php</b> on line <b>7</b>",
+    "<b>Fatal error</b>:  Uncaught Error in <b>/site/loader.php</b> on line <b>9</b>",
+  ])("rejects PHP diagnostics on login before writing (%#)", async (message) => {
+    const r = rig();
+    const probe = r.probe.getMockImplementation()!;
+    r.probe.mockImplementation(async (input) => {
+      const response = await probe(input);
+      if (!String(input).endsWith("/wp-login.php")) return response;
+      return new Response((await response.text()).replace("</body>", message + "</body>"));
+    });
+    await expect(r.run()).rejects.toThrow(/PHP diagnostic/);
+    expect(r.writes).toEqual([]);
+  });
+  it("allows ordinary page content using the same labels", async () => {
+    const r = rig();
+    r.probe.mockResolvedValueOnce(
+      new Response("<title>Guide</title><body><b>Warning</b>: Deprecated plugin</body>"),
+    );
+    await r.run([live], false, false);
+    expect(r.writes).toEqual([]);
+  });
   it("avoids the unsupported purge on uncached standard staging", async () => {
     const r = rig();
     r.staging.is_premium = false;

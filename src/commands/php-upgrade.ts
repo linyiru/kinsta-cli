@@ -137,6 +137,15 @@ async function probe(domain: string, opts: UpgradeOptions) {
       continue;
     }
     const html = await res.text();
+    // PHP can print diagnostics above an otherwise valid HTTP 200 page. A cache
+    // hit and a cache-busted request can show different output.
+    if (
+      /<b>(?:Deprecated|Warning|Notice|(?:Fatal|Parse|Compile) error)<\/b>:[^\r\n]*? in <b>[^<\r\n]+<\/b> on line <b>\d+<\/b>/i.test(
+        html,
+      )
+    ) {
+      throw new Error(path + ": PHP diagnostic in page HTML");
+    }
     if (path === "/") bypassed = res.headers.get("x-kinsta-cache")?.toUpperCase() === "BYPASS";
     const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim();
     if (
