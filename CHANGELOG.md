@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `kinsta php upgrade` detects PHP diagnostics printed in the HTML of either
+  homepage probe or the login form. Persistent diagnostics stop preflight
+  or trigger rollback after a PHP switch.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
