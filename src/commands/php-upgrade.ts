@@ -9,6 +9,7 @@ interface UpgradeOptions {
   staging?: boolean;
   apply?: boolean;
   wpsHideLogin?: boolean;
+  woocommerce?: boolean;
   runner?: SshRunner;
   fetch?: typeof globalThis.fetch;
   pause?: (ms: number) => Promise<void>;
@@ -71,25 +72,47 @@ async function checkHiddenLogin(
   }
 }
 
+async function checkProducts(res: Response) {
+  const total = res.headers.get("x-wp-total") ?? "";
+  const products: unknown = await res.json().catch(() => null);
+  // A working empty catalog returns [] and a total of zero. Test one item otherwise.
+  if (
+    res.headers.get("x-kinsta-cache")?.toUpperCase() !== "BYPASS" ||
+    !/^(0|[1-9]\d*)$/.test(total) ||
+    !Array.isArray(products) ||
+    products.length !== (total === "0" ? 0 : 1) ||
+    products.some((item) => !Number.isSafeInteger(item?.id) || item.id <= 0)
+  ) {
+    throw new Error("Could not confirm an uncached WooCommerce product list");
+  }
+}
+
 // A cached homepage alone can hide a fatal. Never follow redirects to another site.
-async function probe(domain: string, fetchImpl: typeof fetch, hidden: boolean) {
+async function probe(domain: string, opts: UpgradeOptions) {
+  const fetchImpl = opts.fetch ?? globalThis.fetch;
   const titles: string[] = [];
   let bypassed = false;
   const paths = ["/", "/?kinstahealth=" + randomUUID(), "/wp-login.php"];
-  if (hidden) paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
+  if (opts.wpsHideLogin) paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
+  const catalogPath = "/?rest_route=/wc/store/v1/products&per_page=1&kinstahealth=";
+  if (opts.woocommerce) paths.push(catalogPath + randomUUID());
   for (const path of paths) {
     const res = await fetchImpl("https://" + domain + path, {
       redirect: "manual",
       signal: AbortSignal.timeout(20_000),
       headers: { "User-Agent": "kinsta-cli/health" },
     });
-    const masked = hidden && path === "/wp-login.php";
+    const masked = opts.wpsHideLogin && path === "/wp-login.php";
     if (masked || res.status !== 200) {
       // A cloned stream can defer cancellation until the other reader finishes.
       void res.body?.cancel().catch(() => {});
       if (!masked) throw new Error(`${path}: HTTP ${res.status}`);
       if (res.status !== 404)
         throw new Error(`Expected hidden login to return HTTP 404, got ${res.status}`);
+      continue;
+    }
+    if (path.startsWith(catalogPath)) {
+      await checkProducts(res);
       continue;
     }
     if (path.startsWith("/?rest_route=")) {
@@ -144,7 +167,6 @@ function assertNoNewErrors(before: string[], after: string[]) {
 async function upgrade(client: KinstaClient, site: Site, env: Environment, opts: UpgradeOptions) {
   const domain = env.primaryDomain!.name;
   const pause = opts.pause ?? sleep;
-  const fetchImpl = opts.fetch ?? globalThis.fetch;
   const optOut = env.is_opt_out_from_automatic_php_update;
   console.log(`${domain} (${env.name}) ${version(env)} → php${target}`);
   if (version(env) === "php" + target) {
@@ -172,7 +194,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   }
   const logs = () => client.getLogs(env.id, { lines: 500 });
   const health = async (want: string) => {
-    const result = await probe(domain, fetchImpl, !!opts.wpsHideLogin);
+    const result = await probe(domain, opts);
     if (opts.wpsHideLogin) {
       await checkHiddenLogin(client, site, env, opts.runner ?? new Ssh2Runner(), want);
     }
@@ -238,7 +260,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     assertNoNewErrors(previous, await logs());
     await waitForVersion(want);
     console.log(
-      `${domain}: verified PHP ${want}, homepage, uncached homepage, ${opts.wpsHideLogin ? "hidden login status, REST index, WP-CLI admin runtime" : "login"} and new log entries`,
+      `${domain}: verified PHP ${want}, homepage, uncached homepage, ${opts.wpsHideLogin ? "hidden login status, REST index, WP-CLI admin runtime" : "login"}${opts.woocommerce ? ", WooCommerce product list" : ""} and new log entries`,
     );
   }
   try {

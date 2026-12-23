@@ -165,6 +165,25 @@ function hiddenRig() {
   return { ...r, runHidden, controls, admin, config };
 }
 
+function catalog(products: unknown, total: string, cache = "BYPASS") {
+  return Response.json(products, { headers: { "x-wp-total": total, "x-kinsta-cache": cache } });
+}
+
+function storeProbe(fallback: typeof fetch, products: () => Response): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("rest_route") !== "/wc/store/v1/products")
+      return fallback(input, init);
+    expect(url.origin).toBe("https://" + live);
+    expect(url.pathname).toBe("/");
+    expect(url.searchParams.get("per_page")).toBe("1");
+    expect(url.searchParams.get("kinstahealth")).toBeTruthy();
+    expect(init?.redirect).toBe("manual");
+    expect(init?.method ?? "GET").toBe("GET");
+    return products();
+  };
+}
+
 describe("php upgrade", () => {
   beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -175,6 +194,66 @@ describe("php upgrade", () => {
     await r.run([live], false, false);
     expect(r.writes).toEqual([]);
     expect(r.probe).toHaveBeenCalledTimes(3);
+  });
+  it("checks an empty WooCommerce catalog before and after a switch with WPS Hide Login", async () => {
+    const r = hiddenRig();
+    const products = vi.fn(() => catalog([], "0"));
+    await phpUpgradeCommand(r.client, [live], {
+      apply: true,
+      woocommerce: true,
+      wpsHideLogin: true,
+      runner: { run: r.admin, shell: vi.fn() },
+      fetch: storeProbe(r.probe, products),
+      pause: async () => {},
+    });
+    expect(products).toHaveBeenCalledTimes(2);
+    expect(r.admin).toHaveBeenCalledTimes(2);
+    expect(r.versions).toEqual(["8.4"]);
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("WooCommerce"));
+  });
+  it.each([
+    ["an HTTP error", () => new Response("error", { status: 500 })],
+    ["a redirect", () => Response.redirect("https://other.test")],
+    ["a cache hit", () => catalog([], "0", "HIT")],
+    ["no cache header", () => Response.json([])],
+    ["no total", () => Response.json([], { headers: { "x-kinsta-cache": "BYPASS" } })],
+    ["an invalid total", () => catalog([], "-1")],
+    ["HTML", () => new Response("<html>unavailable</html>")],
+    ["an error object", () => catalog({ code: "rest_error" }, "0")],
+    ["missing items", () => catalog([], "1")],
+    ["an unexpected product", () => catalog([{ id: 1 }], "0")],
+    ["excess items", () => catalog([{ id: 1 }, { id: 2 }], "9")],
+    ["a null item", () => catalog([null], "1")],
+    ["an invalid product", () => catalog([{ id: "1" }], "3")],
+    ["a zero ID", () => catalog([{ id: 0 }], "1")],
+  ] as const)("stops before backup on %s from the Store API", async (_, products) => {
+    const r = rig();
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        apply: true,
+        woocommerce: true,
+        fetch: storeProbe(r.probe, products),
+      }),
+    ).rejects.toThrow(/WooCommerce|HTTP/);
+    expect(r.writes).toEqual([]);
+  });
+  it("rolls back and verifies the Store API again when only the new PHP runtime fails", async () => {
+    const r = rig();
+    const products = vi.fn(() =>
+      r.env.container_info?.php_engine_version === "php8.4"
+        ? new Response("error", { status: 500 })
+        : catalog([{ id: 42 }], "90"),
+    );
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        apply: true,
+        woocommerce: true,
+        fetch: storeProbe(r.probe, products),
+        pause: async () => {},
+      }),
+    ).rejects.toThrow(/HTTP 500.*Rollback verified/);
+    expect(products).toHaveBeenCalledTimes(5);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
   });
   it("keeps a login 404 fatal unless WPS Hide Login is explicit", async () => {
     const r = hiddenRig();
