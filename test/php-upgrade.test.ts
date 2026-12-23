@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { KinstaClient } from "../src/api.ts";
 import { phpUpgradeCommand } from "../src/commands/php-upgrade.ts";
+import { Ssh2Runner } from "../src/ssh.ts";
 import type { Environment, Site } from "../src/types.ts";
 
 const live = "example.test";
@@ -179,6 +180,24 @@ describe("php upgrade", () => {
     const r = hiddenRig();
     await expect(r.run()).rejects.toThrow(/HTTP 404/);
     expect(r.config).not.toHaveBeenCalled();
+    expect(r.writes).toEqual([]);
+  });
+  it("uses the SSH runner for read-only admin preflight and handles a rejected body cancellation", async () => {
+    const r = hiddenRig();
+    const ssh = vi.spyOn(Ssh2Runner.prototype, "run").mockResolvedValue({
+      code: 0,
+      stdout: "WPS_OK example.test 7.1.5 8.2\n",
+      stderr: "",
+    });
+    const probe = r.probe.getMockImplementation()!;
+    r.probe.mockImplementation(async (input) => {
+      const response = await probe(input);
+      if (response.status === 404)
+        vi.spyOn(response.body!, "cancel").mockRejectedValue(new Error("closed"));
+      return response;
+    });
+    await phpUpgradeCommand(r.client, [live], { wpsHideLogin: true, fetch: r.probe });
+    expect(ssh).toHaveBeenCalledTimes(1);
     expect(r.writes).toEqual([]);
   });
   it("checks the public REST index and admin runtime before and after changing PHP", async () => {

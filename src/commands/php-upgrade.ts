@@ -83,15 +83,14 @@ async function probe(domain: string, fetchImpl: typeof fetch, hidden: boolean) {
       signal: AbortSignal.timeout(20_000),
       headers: { "User-Agent": "kinsta-cli/health" },
     });
-    if (hidden && path === "/wp-login.php") {
-      await res.body?.cancel();
+    const masked = hidden && path === "/wp-login.php";
+    if (masked || res.status !== 200) {
+      // A cloned stream can defer cancellation until the other reader finishes.
+      void res.body?.cancel().catch(() => {});
+      if (!masked) throw new Error(`${path}: HTTP ${res.status}`);
       if (res.status !== 404)
         throw new Error(`Expected hidden login to return HTTP 404, got ${res.status}`);
       continue;
-    }
-    if (res.status !== 200) {
-      await res.body?.cancel();
-      throw new Error(`${path}: HTTP ${res.status}`);
     }
     if (path.startsWith("/?rest_route=")) {
       const index = (await res.json()) as { home?: unknown; namespaces?: unknown } | null;
