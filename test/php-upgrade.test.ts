@@ -255,6 +255,96 @@ describe("php upgrade", () => {
     expect(products).toHaveBeenCalledTimes(5);
     expect(r.versions).toEqual(["8.4", "8.2"]);
   });
+  it("verifies the installed WordPress version before and after backup and tolerates an API refresh", async () => {
+    const r = hiddenRig();
+    r.env.wordpress_version = "6.2.16";
+    const ssh = vi.spyOn(Ssh2Runner.prototype, "run").mockImplementation(async () => {
+      if (r.writes.length) r.env.wordpress_version = "7.1.5";
+      return r.admin();
+    });
+    await phpUpgradeCommand(r.client, [live], {
+      fetch: r.probe,
+      wpsHideLogin: true,
+      verifyWordpress: "7.1.5",
+      apply: true,
+      pause: async () => {},
+    });
+    expect(ssh).toHaveBeenCalledTimes(3);
+    expect(ssh.mock.calls[0]![1]).toContain('get_option("db_version")');
+    expect(ssh.mock.calls[0]![1]).toContain("is_plugin_active");
+    expect(r.versions).toEqual(["8.4"]);
+  });
+  it("requires a current admin and database check for a standard login after a core update", async () => {
+    const r = rig();
+    r.env.wordpress_version = "6.1";
+    r.env.web_root = "/www/site/public";
+    const ssh = vi
+      .spyOn(Ssh2Runner.prototype, "run")
+      .mockResolvedValueOnce({ code: 0, stdout: "WP_OK example.test 7.2 8.2", stderr: "" })
+      .mockResolvedValueOnce({ code: 0, stdout: "", stderr: "" });
+    vi.spyOn(r.client, "getSshConfig").mockResolvedValue({
+      host: "ssh.example.test",
+      name: "test",
+      user: "wp",
+      port: "22",
+      ssh_command: "",
+    });
+    vi.spyOn(r.client, "getSshPassword").mockResolvedValue("fixture");
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        fetch: r.probe,
+        verifyWordpress: "7.2",
+        apply: true,
+      }),
+    ).rejects.toThrow(/admin runtime/);
+    expect(ssh.mock.calls[0]![1]).not.toContain("wps-hide-login");
+    expect(r.writes).toEqual(["/sites/environments/live-id/manual-backups"]);
+  });
+  it.each(["6.6.9", "7.2-beta", ""])(
+    "rejects invalid expected WordPress version %j before SSH",
+    async (verifyWordpress) => {
+      const r = hiddenRig();
+      await expect(
+        phpUpgradeCommand(r.client, [live], { verifyWordpress, apply: true }),
+      ).rejects.toThrow(/compatibility/);
+      expect(r.config).not.toHaveBeenCalled();
+      expect(r.writes).toEqual([]);
+    },
+  );
+  it("rejects a mismatched runtime even if the API reports the expected WordPress version", async () => {
+    const r = hiddenRig();
+    r.admin.mockResolvedValue({ code: 0, stdout: "WPS_OK example.test 6.1 8.2", stderr: "" });
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        verifyWordpress: "7.1.5",
+        wpsHideLogin: true,
+        apply: true,
+        fetch: r.probe,
+        runner: { run: r.admin, shell: vi.fn() },
+      }),
+    ).rejects.toThrow(/admin runtime/);
+    expect(r.writes).toEqual([]);
+  });
+  it.each(["root", "version"])(
+    "aborts when the %s changes unexpectedly during backup",
+    async (field) => {
+      const r = hiddenRig();
+      const changed = structuredClone(r.env);
+      if (field === "root") changed.web_root = "/www/other/public";
+      else changed.wordpress_version = "7.2";
+      vi.spyOn(r.client, "listEnvironments").mockResolvedValue([changed]);
+      await expect(
+        phpUpgradeCommand(r.client, [live], {
+          verifyWordpress: "7.1.5",
+          wpsHideLogin: true,
+          apply: true,
+          fetch: r.probe,
+          runner: { run: r.admin, shell: vi.fn() },
+        }),
+      ).rejects.toThrow(/Environment changed/);
+      expect(r.versions).toEqual([]);
+    },
+  );
   it("keeps a login 404 fatal unless WPS Hide Login is explicit", async () => {
     const r = hiddenRig();
     await expect(r.run()).rejects.toThrow(/HTTP 404/);

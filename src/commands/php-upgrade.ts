@@ -9,6 +9,7 @@ interface UpgradeOptions {
   staging?: boolean;
   apply?: boolean;
   wpsHideLogin?: boolean;
+  verifyWordpress?: string;
   woocommerce?: boolean;
   runner?: SshRunner;
   fetch?: typeof globalThis.fetch;
@@ -20,8 +21,8 @@ const source = "8.2";
 const version = (env: Environment) => env.container_info?.php_engine_version;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function select(sites: Site[], domain: string, staging: boolean) {
-  const kind = staging ? "staging" : "live";
+function select(sites: Site[], domain: string, opts: UpgradeOptions) {
+  const kind = opts.staging ? "staging" : "live";
   const matches = sites.flatMap((site) =>
     site.environments
       .filter((e) => e.name === kind && e.primaryDomain?.name.toLowerCase() === domain)
@@ -37,7 +38,7 @@ function select(sites: Site[], domain: string, staging: boolean) {
   if (version(match.env) !== "php" + source) {
     throw new Error(`${domain}: expected PHP ${source}, found ${version(match.env) ?? "unknown"}`);
   }
-  const wp = match.env.wordpress_version ?? "";
+  const wp = opts.verifyWordpress ?? match.env.wordpress_version ?? "";
   const parts = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(wp);
   if (!parts || Number(parts[1]) < 6 || (Number(parts[1]) === 6 && Number(parts[2]) < 7)) {
     throw new Error(`${domain}: check WordPress compatibility first (${wp || "unknown version"})`);
@@ -47,11 +48,11 @@ function select(sites: Site[], domain: string, staging: boolean) {
 
 // Do not read or log the private login URL. Check the owning WordPress installation
 // directly, including the version actually loaded by the admin bootstrap.
-async function checkHiddenLogin(
+async function checkAdmin(
   client: KinstaClient,
   site: Site,
   env: Environment,
-  runner: SshRunner,
+  opts: UpgradeOptions,
   want: string,
 ) {
   const root = env.web_root;
@@ -59,16 +60,23 @@ async function checkHiddenLogin(
     throw new Error("Unexpected WordPress root");
   const { host, port, user } = await client.getSshConfig(site.id, env.id);
   const password = await client.getSshPassword(env.id);
+  const runner = opts.runner ?? new Ssh2Runner();
+  const label = opts.wpsHideLogin ? "WPS_OK" : "WP_OK";
   const result = await runner.run(
     { host, port: Number(port), user, password },
     `cd ${root} && wp --context=admin eval '` +
       'require_once ABSPATH."wp-admin/includes/plugin.php"; ' +
-      'if (is_admin() && is_plugin_active("wps-hide-login/wps-hide-login.php")) ' +
-      'printf("\\nWPS_OK %s %s %d.%d\\n",wp_parse_url(home_url(),PHP_URL_HOST),get_bloginfo("version"),PHP_MAJOR_VERSION,PHP_MINOR_VERSION);\'',
+      'if (is_admin() && (int)get_option("db_version") === $GLOBALS["wp_db_version"]' +
+      (opts.wpsHideLogin ? ' && is_plugin_active("wps-hide-login/wps-hide-login.php")' : "") +
+      ') printf("\\n' +
+      label +
+      ' %s %s %d.%d\\n",wp_parse_url(home_url(),PHP_URL_HOST),get_bloginfo("version"),PHP_MAJOR_VERSION,PHP_MINOR_VERSION);\'',
   );
-  const marker = `WPS_OK ${env.primaryDomain!.name} ${env.wordpress_version} ${want}`;
+  const marker = `${label} ${env.primaryDomain!.name} ${opts.verifyWordpress ?? env.wordpress_version} ${want}`;
   if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes(marker)) {
-    throw new Error("Could not verify WPS Hide Login and the WordPress admin runtime");
+    throw new Error(
+      "Could not verify the WordPress admin runtime, database version and login configuration",
+    );
   }
 }
 
@@ -183,7 +191,9 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
       !fresh ||
       fresh.name !== env.name ||
       fresh.primaryDomain?.name !== domain ||
-      fresh.wordpress_version !== env.wordpress_version
+      (fresh.wordpress_version !== env.wordpress_version &&
+        (!opts.verifyWordpress || fresh.wordpress_version !== opts.verifyWordpress)) ||
+      (opts.verifyWordpress && fresh.web_root !== env.web_root)
     )
       throw new Error("Environment changed during upgrade");
     return fresh;
@@ -199,8 +209,8 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   const logs = () => client.getLogs(env.id, { lines: 500 });
   const health = async (want: string) => {
     const result = await probe(domain, opts);
-    if (opts.wpsHideLogin) {
-      await checkHiddenLogin(client, site, env, opts.runner ?? new Ssh2Runner(), want);
+    if (opts.wpsHideLogin || opts.verifyWordpress) {
+      await checkAdmin(client, site, env, opts, want);
     }
     return result;
   };
@@ -230,6 +240,9 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   ) {
     throw new Error("Environment settings changed during backup");
   }
+  // The API may still report the previous release after a WordPress update.
+  // Check the installation again after the backup, before requesting a PHP switch.
+  if (opts.verifyWordpress) await checkAdmin(client, site, ready, opts, source);
   async function change(want: string) {
     const op = await client.setPhp(env.id, want, optOut);
     if (!op) throw new Error("No PHP operation ID");
@@ -303,7 +316,7 @@ export async function phpUpgradeCommand(
 ) {
   const sites = await client.listSites();
   const entries = [...new Set(domains.map((d) => d.toLowerCase()))].map((d) =>
-    select(sites, d, !!opts.staging),
+    select(sites, d, opts),
   );
   for (const { site, env } of entries) await upgrade(client, site, env, opts);
 }
