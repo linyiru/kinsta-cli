@@ -6,6 +6,7 @@ import { Ssh2Runner, type SshRunner } from "../ssh.ts";
 import type { Environment, Site } from "../types.ts";
 
 interface UpgradeOptions {
+  from?: string;
   staging?: boolean;
   apply?: boolean;
   wpsHideLogin?: boolean;
@@ -16,12 +17,14 @@ interface UpgradeOptions {
   pause?: (ms: number) => Promise<void>;
 }
 
+type UpgradePlan = UpgradeOptions & { from: "8.2" | "8.3" };
+
 const target = "8.4";
-const source = "8.2";
 const version = (env: Environment) => env.container_info?.php_engine_version;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function select(sites: Site[], domain: string, opts: UpgradeOptions) {
+function select(sites: Site[], domain: string, opts: UpgradePlan) {
+  const source = opts.from;
   const kind = opts.staging ? "staging" : "live";
   const matches = sites.flatMap((site) =>
     site.environments
@@ -185,7 +188,8 @@ function assertNoNewErrors(before: string[], after: string[]) {
   }
 }
 
-async function upgrade(client: KinstaClient, site: Site, env: Environment, opts: UpgradeOptions) {
+async function upgrade(client: KinstaClient, site: Site, env: Environment, opts: UpgradePlan) {
+  const source = opts.from;
   const domain = env.primaryDomain!.name;
   const pause = opts.pause ?? sleep;
   const optOut = env.is_opt_out_from_automatic_php_update;
@@ -323,9 +327,12 @@ export async function phpUpgradeCommand(
   domains: string[],
   opts: UpgradeOptions = {},
 ) {
+  const from = opts.from ?? "8.2";
+  if (from !== "8.2" && from !== "8.3") throw new Error("--from must be 8.2 or 8.3");
+  const plan: UpgradePlan = { ...opts, from };
   const sites = await client.listSites();
   const entries = [...new Set(domains.map((d) => d.toLowerCase()))].map((d) =>
-    select(sites, d, opts),
+    select(sites, d, plan),
   );
-  for (const { site, env } of entries) await upgrade(client, site, env, opts);
+  for (const { site, env } of entries) await upgrade(client, site, env, plan);
 }

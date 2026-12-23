@@ -195,6 +195,78 @@ describe("php upgrade", () => {
     expect(r.writes).toEqual([]);
     expect(r.probe).toHaveBeenCalledTimes(3);
   });
+  it("requires an explicit 8.3 source and rejects a mixed batch before any backup", async () => {
+    const r = rig();
+    r.env.container_info!.php_engine_version = "php8.3";
+    await expect(r.run()).rejects.toThrow(/expected PHP 8.2, found php8.3/);
+    const second = structuredClone(r.env);
+    second.id = "other";
+    second.primaryDomain!.name = "other.test";
+    second.container_info!.php_engine_version = "php8.2";
+    r.site.environments.push(second);
+    await expect(
+      phpUpgradeCommand(r.client, [live, "other.test"], { from: "8.3", apply: true }),
+    ).rejects.toThrow(/expected PHP 8.3, found php8.2/);
+    expect(r.writes).toEqual([]);
+  });
+  it.each(["8.1", "8.4", "8.3.0", "php8.3", ""])("rejects unsupported source %j", async (from) => {
+    const r = rig();
+    const list = vi.spyOn(r.client, "listSites");
+    await expect(phpUpgradeCommand(r.client, [live], { from, apply: true })).rejects.toThrow(
+      /--from/,
+    );
+    expect(list).not.toHaveBeenCalled();
+    expect(r.writes).toEqual([]);
+  });
+  it("upgrades a staging site from 8.3 and leaves its live site untouched", async () => {
+    const r = rig();
+    r.staging.container_info!.php_engine_version = "php8.3";
+    await phpUpgradeCommand(r.client, [stage], {
+      from: "8.3",
+      staging: true,
+      apply: true,
+      fetch: r.probe,
+      pause: async () => {},
+    });
+    expect(r.writes[0]).toBe("/sites/environments/test-id/manual-backups");
+    expect(r.versions).toEqual(["8.4"]);
+    expect(r.env.container_info!.php_engine_version).toBe("php8.2");
+  });
+  it("stops if 8.3 changes to 8.2 during backup", async () => {
+    const r = rig();
+    r.env.container_info!.php_engine_version = "php8.3";
+    const changed = structuredClone(r.env);
+    changed.container_info!.php_engine_version = "php8.2";
+    vi.spyOn(r.client, "listEnvironments").mockResolvedValue([changed]);
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        from: "8.3",
+        apply: true,
+        fetch: r.probe,
+        pause: async () => {},
+      }),
+    ).rejects.toThrow(/changed during backup/);
+    expect(r.versions).toEqual([]);
+  });
+  it("checks 8.3 over SSH before and after backup and verifies rollback to 8.3", async () => {
+    const r = hiddenRig();
+    r.env.container_info!.php_engine_version = "php8.3";
+    r.flags.fatal = true;
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        from: "8.3",
+        apply: true,
+        wpsHideLogin: true,
+        verifyWordpress: "7.1.5",
+        runner: { run: r.admin, shell: vi.fn() },
+        fetch: r.probe,
+        pause: async () => {},
+      }),
+    ).rejects.toThrow(/New fatal error.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.3"]);
+    expect(r.admin).toHaveBeenCalledTimes(4);
+    expect(r.env.container_info!.php_engine_version).toBe("php8.3");
+  });
   it("checks an empty WooCommerce catalog before and after a switch with WPS Hide Login", async () => {
     const r = hiddenRig();
     const products = vi.fn(() => catalog([], "0"));
