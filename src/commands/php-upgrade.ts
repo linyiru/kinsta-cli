@@ -141,8 +141,12 @@ async function probe(domain: string, opts: UpgradeOptions) {
     ) {
       throw new Error(`${path}: missing or unhealthy WordPress content`);
     }
-    if (path.includes("?") && /^(HIT|STALE)$/i.test(res.headers.get("x-kinsta-cache") ?? "")) {
-      throw new Error("Origin check served from cache");
+    // Some domains still serve HTML after their traffic has moved away from Kinsta.
+    if (
+      path.includes("?") &&
+      !/^(BYPASS|MISS|EXPIRED)$/i.test(res.headers.get("x-kinsta-cache") ?? "")
+    ) {
+      throw new Error("Could not confirm an uncached homepage via X-Kinsta-Cache");
     }
     titles.push(title);
   }

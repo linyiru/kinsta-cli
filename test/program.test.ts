@@ -9,6 +9,12 @@ import { http, HttpResponse } from "msw";
 import { BASE } from "./mocks/handlers.ts";
 import { server } from "./mocks/server.ts";
 
+function healthyPage() {
+  return HttpResponse.html('<title>Example</title><body><input name="log"></body>', {
+    headers: { "x-kinsta-cache": "BYPASS" },
+  });
+}
+
 async function run(...args: string[]) {
   const cli = buildProgram().exitOverride();
   await cli.parseAsync(args, { from: "user" });
@@ -35,9 +41,7 @@ describe("CLI dispatch", () => {
     env.wordpress_version = "7.2";
     server.use(
       http.get(BASE + "/sites", () => HttpResponse.json(fixture)),
-      http.get("https://staging-charliesite.kinsta.cloud/*", () =>
-        HttpResponse.html('<title>Example</title><body><input name="log"></body>'),
-      ),
+      http.get("https://staging-charliesite.kinsta.cloud/*", healthyPage),
     );
     await expect(
       run("php", "upgrade", "--staging", "--wps-hide-login", env.primaryDomain.name),
@@ -52,7 +56,7 @@ describe("CLI dispatch", () => {
       http.get("https://staging-charliesite.kinsta.cloud/*", ({ request }) => {
         const route = new URL(request.url).searchParams.get("rest_route");
         if (route === "/wc/store/v1/products") return new HttpResponse(null, { status: 500 });
-        return HttpResponse.html('<title>Example</title><body><input name="log"></body>');
+        return healthyPage();
       }),
     );
     await expect(
@@ -71,7 +75,7 @@ describe("CLI dispatch", () => {
       ),
       http.get("https://staging-charliesite.kinsta.cloud/*", ({ request }) => {
         seen.push(new URL(request.url).pathname);
-        return HttpResponse.html('<title>Example</title><body><input name="log"></body>');
+        return healthyPage();
       }),
     );
     expect(await run("php", "upgrade", "--staging", env.primaryDomain.name)).toMatch(

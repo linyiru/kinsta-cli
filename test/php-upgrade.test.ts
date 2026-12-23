@@ -450,14 +450,45 @@ describe("php upgrade", () => {
     await expect(r.run()).rejects.toThrow("HTTP " + status);
     expect(r.writes).toEqual([]);
   });
-  it("rejects a cached response on the cache-busted URL", async () => {
+  it.each(["HIT", "STALE", "UPDATING", "unknown", "MISS, HIT", ""])(
+    "requires an origin response before any write (cache status %j)",
+    async (status) => {
+      const r = rig();
+      const html = "<title>OK</title><body>cached</body>";
+      const headers = new Headers();
+      if (status) headers.set("x-kinsta-cache", status);
+      r.probe
+        .mockResolvedValueOnce(new Response(html))
+        .mockResolvedValueOnce(new Response(html, { headers }));
+      await expect(r.run()).rejects.toThrow(/uncached homepage/);
+      expect(r.writes).toHaveLength(0);
+    },
+  );
+  it("accepts an expired cache entry refreshed by the origin", async () => {
     const r = rig();
-    const html = "<title>OK</title><body>cached</body>";
-    r.probe
-      .mockResolvedValueOnce(new Response(html))
-      .mockResolvedValueOnce(new Response(html, { headers: { "x-kinsta-cache": "HIT" } }));
-    await expect(r.run()).rejects.toThrow(/served from cache/);
-    expect(r.writes).toHaveLength(0);
+    const probe = r.probe.getMockImplementation()!;
+    r.probe.mockImplementation(async (input) => {
+      const response = await probe(input);
+      response.headers.set(
+        "x-kinsta-cache",
+        String(input).includes("kinstahealth") ? "expired" : "HIT",
+      );
+      return response;
+    });
+    await r.run();
+    expect(r.versions).toEqual(["8.4"]);
+  });
+  it("rolls back if the origin can no longer be verified after switching", async () => {
+    const r = rig();
+    const probe = r.probe.getMockImplementation()!;
+    r.probe.mockImplementation(async (input) => {
+      const response = await probe(input);
+      if (r.env.container_info?.php_engine_version === "php8.4")
+        response.headers.delete("x-kinsta-cache");
+      return response;
+    });
+    await expect(r.run()).rejects.toThrow(/uncached homepage.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
   });
   it("checks identity again after backup", async () => {
     const r = rig();
@@ -494,7 +525,9 @@ describe("php upgrade", () => {
     const probe = r.probe.getMockImplementation()!;
     r.probe.mockImplementation(async (input) =>
       r.env.container_info?.php_engine_version === "php8.4"
-        ? new Response('<title>Offline</title><body><input name="log"></body>')
+        ? new Response('<title>Offline</title><body><input name="log"></body>', {
+            headers: { "x-kinsta-cache": "MISS" },
+          })
         : probe(input),
     );
     vi.spyOn(r.client, "getLogs")

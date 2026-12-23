@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `kinsta php upgrade` now requires an explicit origin cache status on the
+  cache-busted homepage during preflight, verification and rollback.
 - PHP health checks no longer wait for a cloned response stream when discarding an HTTP error.
 
 ## [0.5.0] - 2026-12-22

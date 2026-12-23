@@ -114,7 +114,10 @@ kinsta php upgrade --apply example.com example.org
 
 The command skips PHP 8.4, rejects other source versions, and requires WordPress 6.7
 or newer. It checks the homepage with and without a cache-busting query, the default
-login form and recent PHP errors. Each change waits for a new tagged manual backup to appear in Kinsta, checks
+login form and recent PHP errors. The cache-busted homepage must return
+`BYPASS`, `MISS` or `EXPIRED` in `X-Kinsta-Cache`. If a proxy strips that
+header, preflight stops before creating a backup or changing PHP.
+Each change waits for a new tagged manual backup to appear in Kinsta, checks
 the environment again, changes PHP, clears caches, and verifies the version and
 health checks. An explicit automatic-update preference is carried forward.
 
