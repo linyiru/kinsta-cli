@@ -116,7 +116,8 @@ export function buildProgram(): Command {
   php
     .command("upgrade")
     .argument("<domains...>", "exact primary domains, processed in order")
-    .description("Preflight PHP 8.2 to 8.4, optionally apply with backup and rollback")
+    .description("Preflight an upgrade to PHP 8.4, optionally apply with backup and rollback")
+    .option("--from <version>", "expected source and rollback PHP version (8.2 or 8.3)", "8.2")
     .option("--staging", "target staging domains only")
     .option(
       "--wps-hide-login",
@@ -132,6 +133,7 @@ export function buildProgram(): Command {
       async (
         domains: string[],
         opts: {
+          from: string;
           staging?: boolean;
           apply?: boolean;
           wpsHideLogin?: boolean;

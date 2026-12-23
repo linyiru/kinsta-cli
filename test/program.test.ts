@@ -56,6 +56,24 @@ describe("CLI dispatch", () => {
       run("php", "upgrade", "--staging", "--verify-wordpress", "6.5", env.primaryDomain.name),
     ).rejects.toThrow(/compatibility.*6.5/);
   });
+  it("preflights staging on PHP 8.3 only when --from 8.3 is explicit", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    env.wordpress_version = "7.2";
+    env.container_info.php_engine_version = "php8.3";
+    const create = vi.spyOn(KinstaClient.prototype, "createManualBackup");
+    server.use(
+      http.get(BASE + "/sites", () => HttpResponse.json(fixture)),
+      http.get(BASE + "/sites/environments/" + env.id + "/backups", () =>
+        HttpResponse.json({ environment: { backups: [] } }),
+      ),
+      http.get("https://staging-charliesite.kinsta.cloud/*", healthyPage),
+    );
+    const args = ["php", "upgrade", "--staging", env.primaryDomain.name];
+    await expect(run(...args)).rejects.toThrow(/expected PHP 8.2, found php8.3/);
+    expect(await run(...args, "--from", "8.3")).toMatch(/Preflight passed/);
+    expect(create).not.toHaveBeenCalled();
+  });
   it("stops the staging preflight when --woocommerce encounters a broken catalog", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;
