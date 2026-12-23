@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { KinstaClient } from "../api.ts";
 import { awaitOperation } from "../operation.ts";
+import { Ssh2Runner, type SshRunner } from "../ssh.ts";
 import type { Environment, Site } from "../types.ts";
 
 interface UpgradeOptions {
   staging?: boolean;
   apply?: boolean;
+  wpsHideLogin?: boolean;
+  runner?: SshRunner;
   fetch?: typeof globalThis.fetch;
   pause?: (ms: number) => Promise<void>;
 }
@@ -41,19 +44,67 @@ function select(sites: Site[], domain: string, staging: boolean) {
   return match;
 }
 
+// Do not read or log the private login URL. Check the owning WordPress installation
+// directly, including the version actually loaded by the admin bootstrap.
+async function checkHiddenLogin(
+  client: KinstaClient,
+  site: Site,
+  env: Environment,
+  runner: SshRunner,
+  want: string,
+) {
+  const root = env.web_root;
+  if (!root || !/^\/www\/[\w-]+\/public\/?$/.test(root))
+    throw new Error("Unexpected WordPress root");
+  const { host, port, user } = await client.getSshConfig(site.id, env.id);
+  const password = await client.getSshPassword(env.id);
+  const result = await runner.run(
+    { host, port: Number(port), user, password },
+    `cd ${root} && wp --context=admin eval '` +
+      'require_once ABSPATH."wp-admin/includes/plugin.php"; ' +
+      'if (is_admin() && is_plugin_active("wps-hide-login/wps-hide-login.php")) ' +
+      'printf("\\nWPS_OK %s %s %d.%d\\n",wp_parse_url(home_url(),PHP_URL_HOST),get_bloginfo("version"),PHP_MAJOR_VERSION,PHP_MINOR_VERSION);\'',
+  );
+  const marker = `WPS_OK ${env.primaryDomain!.name} ${env.wordpress_version} ${want}`;
+  if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes(marker)) {
+    throw new Error("Could not verify WPS Hide Login and the WordPress admin runtime");
+  }
+}
+
 // A cached homepage alone can hide a fatal. Never follow redirects to another site.
-async function probe(domain: string, fetchImpl: typeof fetch) {
+async function probe(domain: string, fetchImpl: typeof fetch, hidden: boolean) {
   const titles: string[] = [];
   let bypassed = false;
-  for (const path of ["/", "/?kinstahealth=" + randomUUID(), "/wp-login.php"]) {
+  const paths = ["/", "/?kinstahealth=" + randomUUID(), "/wp-login.php"];
+  if (hidden) paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
+  for (const path of paths) {
     const res = await fetchImpl("https://" + domain + path, {
       redirect: "manual",
       signal: AbortSignal.timeout(20_000),
       headers: { "User-Agent": "kinsta-cli/health" },
     });
+    if (hidden && path === "/wp-login.php") {
+      await res.body?.cancel();
+      if (res.status !== 404)
+        throw new Error(`Expected hidden login to return HTTP 404, got ${res.status}`);
+      continue;
+    }
     if (res.status !== 200) {
       await res.body?.cancel();
       throw new Error(`${path}: HTTP ${res.status}`);
+    }
+    if (path.startsWith("/?rest_route=")) {
+      const index = (await res.json()) as { home?: unknown; namespaces?: unknown } | null;
+      if (
+        res.headers.get("x-kinsta-cache")?.toUpperCase() !== "BYPASS" ||
+        typeof index?.home !== "string" ||
+        new URL(index.home).hostname !== domain ||
+        !Array.isArray(index.namespaces) ||
+        !index.namespaces.includes("wp/v2")
+      ) {
+        throw new Error("Could not confirm uncached WordPress REST index for this domain");
+      }
+      continue;
     }
     const html = await res.text();
     if (path === "/") bypassed = res.headers.get("x-kinsta-cache")?.toUpperCase() === "BYPASS";
@@ -121,8 +172,15 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     throw new Error("Could not confirm PHP " + want);
   }
   const logs = () => client.getLogs(env.id, { lines: 500 });
+  const health = async (want: string) => {
+    const result = await probe(domain, fetchImpl, !!opts.wpsHideLogin);
+    if (opts.wpsHideLogin) {
+      await checkHiddenLogin(client, site, env, opts.runner ?? new Ssh2Runner(), want);
+    }
+    return result;
+  };
   const prior = await logs();
-  const baseline = await probe(domain, fetchImpl);
+  const baseline = await health(source);
   const before = await logs();
   assertNoNewErrors(prior, before);
   const backups = await client.listBackups(env.id);
@@ -167,7 +225,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     }
     for (let i = 0; i < 3; i++) {
       try {
-        const { titles, bypassed } = await probe(domain, fetchImpl);
+        const { titles, bypassed } = await health(want);
         if (skipPurge && !bypassed) throw new Error("Staging cache state changed");
         if (titles.some((t, j) => t !== baseline.titles[j]))
           throw new Error("Unexpected change in page titles");
@@ -181,7 +239,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     assertNoNewErrors(previous, await logs());
     await waitForVersion(want);
     console.log(
-      `${domain}: verified PHP ${want}, homepage, uncached homepage, login and new log entries`,
+      `${domain}: verified PHP ${want}, homepage, uncached homepage, ${opts.wpsHideLogin ? "hidden login status, REST index, WP-CLI admin runtime" : "login"} and new log entries`,
     );
   }
   try {

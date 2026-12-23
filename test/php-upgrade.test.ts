@@ -116,6 +116,54 @@ function rig() {
   return { run, flags, writes, versions, env, staging, probe, site, client };
 }
 
+function hiddenRig() {
+  const r = rig();
+  r.env.web_root = "/www/example_123/public/";
+  const config = vi.spyOn(r.client, "getSshConfig").mockResolvedValue({
+    host: "ssh.example.test",
+    name: "test",
+    user: "wp",
+    port: "22",
+    ssh_command: "",
+  });
+  vi.spyOn(r.client, "getSshPassword").mockResolvedValue("fixture");
+  const admin = vi.fn(async () => ({
+    code: 0,
+    stdout:
+      "WPS_OK example.test 7.1.5 " + r.env.container_info!.php_engine_version!.slice(3) + "\n",
+    stderr: "",
+  }));
+  const site = r.probe.getMockImplementation()!;
+  const controls = {
+    status: 404,
+    cache: "BYPASS",
+    home: "https://example.test",
+    namespaces: ["wp/v2"],
+  };
+  r.probe.mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/wp-login.php") return new Response("", { status: controls.status });
+    if (url.searchParams.has("rest_route")) {
+      expect(url.searchParams.get("rest_route")).toBe("/");
+      expect(url.searchParams.get("kinstahealth")).toBeTruthy();
+      return Response.json(
+        { home: controls.home, namespaces: controls.namespaces },
+        { headers: { "x-kinsta-cache": controls.cache } },
+      );
+    }
+    return site(input);
+  });
+  const runHidden = (apply = true) =>
+    phpUpgradeCommand(r.client, [live], {
+      apply,
+      wpsHideLogin: true,
+      runner: { run: admin, shell: vi.fn() },
+      fetch: r.probe,
+      pause: async () => {},
+    });
+  return { ...r, runHidden, controls, admin, config };
+}
+
 describe("php upgrade", () => {
   beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -126,6 +174,71 @@ describe("php upgrade", () => {
     await r.run([live], false, false);
     expect(r.writes).toEqual([]);
     expect(r.probe).toHaveBeenCalledTimes(3);
+  });
+  it("keeps a login 404 fatal unless WPS Hide Login is explicit", async () => {
+    const r = hiddenRig();
+    await expect(r.run()).rejects.toThrow(/HTTP 404/);
+    expect(r.config).not.toHaveBeenCalled();
+    expect(r.writes).toEqual([]);
+  });
+  it("checks the public REST index and admin runtime before and after changing PHP", async () => {
+    const r = hiddenRig();
+    await r.runHidden();
+    expect(r.admin).toHaveBeenCalledTimes(2);
+    expect(r.admin).toHaveBeenCalledWith(
+      expect.objectContaining({ port: 22 }),
+      expect.stringContaining("wps-hide-login/wps-hide-login.php"),
+    );
+    expect(r.config).toHaveBeenCalledWith("site", "live-id");
+    expect(r.probe).toHaveBeenCalledTimes(8);
+    expect(r.versions).toEqual(["8.4"]);
+  });
+  it.each([200, 301, 403, 500])(
+    "rejects HTTP %i at the hidden login before any change",
+    async (status) => {
+      const r = hiddenRig();
+      r.controls.status = status;
+      await expect(r.runHidden()).rejects.toThrow(/Expected hidden login/);
+      expect(r.writes).toEqual([]);
+    },
+  );
+  it.each([
+    { cache: "HIT" },
+    { home: "https://other.test" },
+    { home: null },
+    { namespaces: null },
+    { namespaces: [] },
+  ])("rejects an unverified REST response %j", async (bad) => {
+    const r = hiddenRig();
+    Object.assign(r.controls, bad);
+    await expect(r.runHidden()).rejects.toThrow(/WordPress REST/);
+    expect(r.writes).toEqual([]);
+  });
+  it("checks the remote root before opening SSH", async () => {
+    const r = hiddenRig();
+    r.env.web_root = "/www/unexpected root/public";
+    await expect(r.runHidden(false)).rejects.toThrow(/root/);
+    expect(r.config).not.toHaveBeenCalled();
+    expect(r.writes).toEqual([]);
+  });
+  it("requires a successful admin process with the expected domain and versions", async () => {
+    const r = hiddenRig();
+    r.admin.mockResolvedValueOnce({
+      code: 1,
+      stdout: "WPS_OK example.test 7.1.5 8.2",
+      stderr: "failure",
+    });
+    await expect(r.runHidden()).rejects.toThrow(/admin runtime/);
+    r.admin.mockResolvedValueOnce({ code: 0, stdout: "WPS_OK wrong.test 7.1.5 8.2", stderr: "" });
+    await expect(r.runHidden()).rejects.toThrow(/admin runtime/);
+    expect(r.writes).toEqual([]);
+  });
+  it("rechecks admin bootstrap on rollback after a PHP runtime mismatch", async () => {
+    const r = hiddenRig();
+    r.admin.mockResolvedValue({ code: 0, stdout: "WPS_OK example.test 7.1.5 8.2", stderr: "" });
+    await expect(r.runHidden()).rejects.toThrow(/admin runtime.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+    expect(r.admin).toHaveBeenCalledTimes(5);
   });
   it("requires exact primary domains and validates all before writing", async () => {
     const r = rig();
