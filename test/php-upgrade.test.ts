@@ -41,6 +41,7 @@ function rig() {
     busy: false,
     timeout: false,
     failRollback: false,
+    unavailablePoll: false,
     cacheBypass: false,
     cacheEnabledAfter: false,
   };
@@ -51,6 +52,10 @@ function rig() {
     const payload = JSON.parse(String(init?.body ?? "{}"));
     if (path === "/sites") return ok({ company: { sites: [site] } });
     if (path === "/sites/site/environments") return ok({ site });
+    if (path === "/operations/change" && flags.unavailablePoll) {
+      flags.unavailablePoll = false;
+      return new Response(null, { status: 503 });
+    }
     if (path.startsWith("/operations/"))
       return ok({ status: flags.timeout ? 202 : 200, message: "OK" });
     if (path.endsWith("/logs")) {
@@ -244,6 +249,18 @@ describe("php upgrade", () => {
     r.probe.mockResolvedValueOnce(Response.redirect(destination, 301));
     await expect(r.run()).rejects.toThrow(/HTTP 301/);
     expect(r.writes).toEqual([]);
+  });
+  it("avoids a second switch or rollback after a temporary PHP status outage", async () => {
+    const r = rig();
+    r.flags.unavailablePoll = true;
+    await r.run();
+    expect(r.flags.unavailablePoll).toBe(false);
+    expect(r.versions).toEqual(["8.4"]);
+    expect(r.writes).toEqual([
+      "/sites/environments/live-id/manual-backups",
+      "/sites/tools/modify-php-version",
+      "/sites/environments/live-id/clear-all-cache",
+    ]);
   });
   it("requires an admin check for a configured 301 even with a public login", async () => {
     const r = rig();

@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redirect without following it. The uncached homepage and WordPress admin
   runtime must pass verification on the original site.
 
+### Fixed
+
+- Operation polling retries HTTP 502, 503 and 504 within the original poll
+  window. It keeps the same operation ID and never resends the change.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

@@ -227,6 +227,55 @@ describe("KinstaClient (replayed against recorded fixtures)", () => {
     expect(calls).toBe(2);
   });
 
+  it.each([502, 503, 504])("keeps polling the same operation after HTTP %i", async (status) => {
+    const calls: string[] = [];
+    const client = makeClient({
+      fetch: async (url, init) => {
+        calls.push(`${init?.method} ${new URL(String(url)).pathname}`);
+        if (calls.length === 1) return Response.json({ status: 202, message: "running" });
+        if (calls.length === 2) return new Response("unavailable", { status });
+        return Response.json({ status: 200, message: "done" });
+      },
+    });
+    const result = await client.waitForOperation("op-1", { maxAttempts: 3 });
+    expect(result).toMatchObject({ status: 200, timedOut: false });
+    expect(calls).toEqual(Array(3).fill("GET /v2/operations/op-1"));
+  });
+
+  it("bounds temporary failures by the operation poll budget", async () => {
+    let calls = 0;
+    const client = makeClient({
+      fetch: async () => {
+        calls++;
+        return new Response(null, { status: 503 });
+      },
+    });
+    await expect(client.waitForOperation("op-1", { maxAttempts: 3 })).resolves.toMatchObject({
+      timedOut: true,
+    });
+    expect(calls).toBe(3);
+  });
+
+  it("returns a terminal failure in the operation result immediately", async () => {
+    let calls = 0;
+    const client = makeClient({
+      fetch: async () => {
+        calls++;
+        return Response.json({ status: 503, message: "failed" });
+      },
+    });
+    await expect(client.waitForOperation("op-1")).resolves.toMatchObject({
+      status: 503,
+      timedOut: false,
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("propagates a denied status read", async () => {
+    const client = makeClient({ fetch: async () => new Response(null, { status: 403 }) });
+    await expect(client.waitForOperation("op-1")).rejects.toMatchObject({ status: 403 });
+  });
+
   it("reports a timeout when the operation never finishes", async () => {
     server.use(
       http.get(`${BASE}/operations/:operationId`, () =>
