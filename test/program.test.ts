@@ -35,6 +35,25 @@ describe("CLI dispatch", () => {
       run("php", "upgrade", "staging-charliesite.kinsta.cloud", "--apply"),
     ).rejects.toThrow(/exact primary/);
   });
+  it("requires an exact homepage redirect when --expect-home-301 is set", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    env.wordpress_version = "7.2";
+    server.use(
+      http.get(BASE + "/sites", () => HttpResponse.json(fixture)),
+      http.get("https://staging-charliesite.kinsta.cloud/*", healthyPage),
+    );
+    await expect(
+      run(
+        "php",
+        "upgrade",
+        "--staging",
+        "--expect-home-301",
+        "https://other.test/",
+        env.primaryDomain.name,
+      ),
+    ).rejects.toThrow(/Expected HTTP 301/);
+  });
   it("only enables the hidden login check with the explicit CLI flag", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;

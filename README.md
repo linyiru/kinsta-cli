@@ -139,6 +139,22 @@ and the database in place.
 The first failure stops the batch. Check MyKinsta for pending actions before retrying
 an interrupted operation or one with an unconfirmed result.
 
+For a site that intentionally sends visitors from `/` to a fixed HTTPS URL,
+verify the redirect rule first. Supply the exact destination on each run,
+including the trailing slash if present.
+
+```bash
+kinsta php upgrade --expect-home-301 https://other.example.com/welcome/ example.com
+```
+
+This option requires HTTP 301 and an exact `Location` match on the plain
+homepage. Use a canonical absolute URL without credentials, query or fragment.
+The CLI never follows the redirect. The cache-busting request must still
+return healthy WordPress HTML on the source domain. The CLI also checks
+the admin runtime and database schema over SSH. It repeats these checks
+after backup and after each PHP switch, including rollback. Without the
+option, a homepage redirect stops preflight.
+
 If Kinsta still lists an older WordPress version after a core update, run
 `kinsta php upgrade --verify-wordpress 7.2 example.com` with the exact version
 you installed. This checks the WordPress admin runtime over SSH, including the

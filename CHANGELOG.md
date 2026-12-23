@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kinsta php upgrade --expect-home-301 <url>` checks a configured homepage
+  redirect without following it. The uncached homepage and WordPress admin
+  runtime must pass verification on the original site.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added
