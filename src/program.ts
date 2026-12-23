@@ -118,10 +118,19 @@ export function buildProgram(): Command {
     .argument("<domains...>", "exact primary domains, processed in order")
     .description("Preflight PHP 8.2 to 8.4, optionally apply with backup and rollback")
     .option("--staging", "target staging domains only")
+    .option(
+      "--wps-hide-login",
+      "require a hidden default login, the public REST index and WP-CLI admin checks over SSH",
+    )
     .option("--apply", "create a backup, upgrade and verify each environment")
-    .action(async (domains: string[], opts: { staging?: boolean; apply?: boolean }) => {
-      await phpUpgradeCommand(createClient(), domains, opts);
-    });
+    .action(
+      async (
+        domains: string[],
+        opts: { staging?: boolean; apply?: boolean; wpsHideLogin?: boolean },
+      ) => {
+        await phpUpgradeCommand(createClient(), domains, opts);
+      },
+    );
   php
     .command("restart")
     .argument("<site>", "site name or domain")

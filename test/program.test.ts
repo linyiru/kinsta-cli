@@ -29,6 +29,20 @@ describe("CLI dispatch", () => {
       run("php", "upgrade", "staging-charliesite.kinsta.cloud", "--apply"),
     ).rejects.toThrow(/exact primary/);
   });
+  it("only enables the hidden login check with the explicit CLI flag", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    env.wordpress_version = "7.2";
+    server.use(
+      http.get(BASE + "/sites", () => HttpResponse.json(fixture)),
+      http.get("https://staging-charliesite.kinsta.cloud/*", () =>
+        HttpResponse.html('<title>Example</title><body><input name="log"></body>'),
+      ),
+    );
+    await expect(
+      run("php", "upgrade", "--staging", "--wps-hide-login", env.primaryDomain.name),
+    ).rejects.toThrow(/Expected hidden login/);
+  });
   it("dispatches a read-only staging preflight by default", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;

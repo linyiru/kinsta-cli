@@ -114,8 +114,7 @@ kinsta php upgrade --apply example.com example.org
 
 The command skips PHP 8.4, rejects other source versions, and requires WordPress 6.7
 or newer. It checks the homepage with and without a cache-busting query, the default
-login form and recent PHP errors. Redirects or protected login pages require individual
-review. Each change waits for a new tagged manual backup to appear in Kinsta, checks
+login form and recent PHP errors. Each change waits for a new tagged manual backup to appear in Kinsta, checks
 the environment again, changes PHP, clears caches, and verifies the version and
 health checks. An explicit automatic-update preference is carried forward.
 
@@ -123,6 +122,15 @@ If verification fails after the switch, the command attempts to switch PHP back
 to 8.2 and recheck the site. It leaves files, orders and the database in place.
 The first failure stops the batch. Check MyKinsta for pending actions before retrying
 an interrupted operation or one with an unconfirmed result.
+
+For sites using WPS Hide Login, run the staging preflight with
+`kinsta php upgrade --staging --wps-hide-login stg-example-test.kinsta.cloud`.
+Use the same flag for the upgrade and for live preflight. It requires HTTP 404 at
+`/wp-login.php`, an uncached REST index for the exact domain, and a successful
+WP-CLI admin bootstrap over SSH with the plugin active and the expected PHP and
+WordPress versions. These checks also run after a switch or rollback. The CLI
+does not request the private login URL or test signing in. Review other protected
+login configurations and redirects individually.
 
 ### Analytics metrics
 
