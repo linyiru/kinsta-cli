@@ -43,6 +43,22 @@ describe("CLI dispatch", () => {
       run("php", "upgrade", "--staging", "--wps-hide-login", env.primaryDomain.name),
     ).rejects.toThrow(/Expected hidden login/);
   });
+  it("stops the staging preflight when --woocommerce encounters a broken catalog", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    env.wordpress_version = "7.2";
+    server.use(
+      http.get(BASE + "/sites", () => HttpResponse.json(fixture)),
+      http.get("https://staging-charliesite.kinsta.cloud/*", ({ request }) => {
+        const route = new URL(request.url).searchParams.get("rest_route");
+        if (route === "/wc/store/v1/products") return new HttpResponse(null, { status: 500 });
+        return HttpResponse.html('<title>Example</title><body><input name="log"></body>');
+      }),
+    );
+    await expect(
+      run("php", "upgrade", "--staging", "--woocommerce", env.primaryDomain.name),
+    ).rejects.toThrow(/products.*HTTP 500/);
+  });
   it("dispatches a read-only staging preflight by default", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;

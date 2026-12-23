@@ -132,6 +132,20 @@ WordPress versions. These checks also run after a switch or rollback. The CLI
 does not request the private login URL or test signing in. Review other protected
 login configurations and redirects individually.
 
+For WooCommerce, include `--woocommerce` in both the preflight and the upgrade.
+You can combine it with `--wps-hide-login`.
+
+```bash
+kinsta php upgrade --staging --woocommerce stg-shop-test.kinsta.cloud
+kinsta php upgrade --woocommerce shop.example.com
+```
+
+The check requests one public product from the Store API before the change and
+after each PHP switch, including rollback. It requires HTTP 200, a Kinsta cache
+bypass and a product list consistent with the total in `X-WP-Total`. An empty
+catalog is valid when the total is zero. Test checkout and payment methods
+separately on staging. The command never submits an order.
+
 ### Analytics metrics
 
 `usage` (this-month plan usage), `visits`, `bandwidth`, `cdn-bandwidth`, `disk-space`,

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kinsta php upgrade --woocommerce` checks the public Store API product list
+  before changing PHP and after each switch or rollback, including empty stores.
+- `kinsta php upgrade --wps-hide-login` verifies a hidden default login with
+  the REST index and an admin runtime check over SSH.
+
+### Fixed
+
+- PHP health checks no longer wait for a cloned response stream when discarding an HTTP error.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added
