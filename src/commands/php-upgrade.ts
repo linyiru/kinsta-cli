@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { KinstaClient } from "../api.ts";
-import { awaitOperation } from "../operation.ts";
+import { awaitOperation, OperationFailedError } from "../operation.ts";
 import { Ssh2Runner, type SshRunner } from "../ssh.ts";
 import type { Environment, Site } from "../types.ts";
 
@@ -25,6 +25,8 @@ type UpgradePlan = UpgradeOptions & { from: "8.2" | "8.3" };
 const target = "8.4";
 const version = (env: Environment) => env.container_info?.php_engine_version;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+class UnconfirmedPhpChange extends Error {}
 
 function isHostname(host: string) {
   return (
@@ -334,11 +336,47 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     checkTitles((await health(source)).titles);
     assertNoNewErrors(before, await logs());
   } else if (verifyInstall) await checkAdmin(client, site, ready, opts, source);
+  // A PHP job can report 500 while the environment is still locked and
+  // switching versions. Only an observed lock permits this extra wait.
+  async function waitForUnlock(want: string) {
+    async function observe() {
+      const state = await current();
+      if (state.is_opt_out_from_automatic_php_update !== optOut)
+        throw new Error("Automatic PHP update preference changed");
+      return state;
+    }
+    if (!(await observe()).is_blocked) return false;
+    console.warn(`${domain}: PHP operation reported 500. Waiting for the environment to unlock.`);
+    let confirmed = false;
+    for (let i = 0; i < 90; i++) {
+      await pause(10_000);
+      const state = await observe();
+      if (state.is_blocked === false) {
+        if (version(state) !== "php" + want) throw new Error("Could not confirm PHP " + want);
+        if (confirmed) return true;
+        confirmed = true;
+      } else {
+        confirmed = false;
+      }
+    }
+    throw new Error("Could not confirm a stable, unlocked environment");
+  }
   async function change(want: string) {
     const op = await client.setPhp(env.id, want, optOut);
     if (!op) throw new Error("No PHP operation ID");
     console.log(`PHP ${want} requested (${op})`);
-    await awaitOperation(client, op, "PHP " + want, { intervalMs: 4000, maxAttempts: 90 });
+    try {
+      await awaitOperation(client, op, "PHP " + want, { intervalMs: 4000, maxAttempts: 90 });
+    } catch (error) {
+      if (!(error instanceof OperationFailedError) || error.status !== 500) throw error;
+      try {
+        if (await waitForUnlock(want)) return;
+      } catch (check) {
+        // A stale or ambiguous observation cannot authorize a rollback.
+        throw new UnconfirmedPhpChange(`${message(error)}. ${message(check)}`, { cause: check });
+      }
+      throw error;
+    }
     await waitForVersion(want);
   }
   async function verify(want: string, previous: string[]) {
@@ -375,6 +413,10 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
     await verify(target, before);
   } catch (error) {
     // A failed operation can still have changed PHP. Check before issuing a compensating write.
+    if (error instanceof UnconfirmedPhpChange)
+      throw new Error(`${domain}: ${message(error)}. Recovery unconfirmed. Backup ${tag}`, {
+        cause: error,
+      });
     let status: string;
     try {
       const state = await current();

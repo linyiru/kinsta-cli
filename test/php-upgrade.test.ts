@@ -498,6 +498,103 @@ function storeProbe(fallback: typeof fetch, products: () => Response): typeof fe
   };
 }
 
+describe("PHP operation reports failure while Kinsta is still switching", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  function delayed(status = 500, busy = true) {
+    const r = rig();
+    const poll = r.client.getOperation.bind(r.client);
+    vi.spyOn(r.client, "getOperation").mockImplementation(async (id) => {
+      if (id !== "change") return poll(id);
+      r.env.is_blocked = busy;
+      return { status, message: "job failed" };
+    });
+    const wait = vi.fn((_attempt: number) => {
+      r.env.is_blocked = false;
+    });
+    const run = (from: "8.2" | "8.3" = "8.2") =>
+      phpUpgradeCommand(r.client, [live], {
+        from,
+        apply: true,
+        fetch: r.probe,
+        pause: async (ms) => {
+          if (ms === 10_000) wait(wait.mock.calls.length + 1);
+        },
+      });
+    return { ...r, wait, run };
+  }
+
+  it("requires two consecutive unlocked reads before clearing caches and verifying the site", async () => {
+    const r = delayed();
+    r.wait.mockImplementation((attempt) => {
+      expect(r.writes).toHaveLength(2);
+      expect(r.probe).toHaveBeenCalledTimes(3);
+      r.env.is_blocked = attempt === 1 || attempt === 3;
+      r.env.container_info!.php_engine_version = attempt === 1 ? "php8.2" : "php8.4";
+    });
+    await r.run();
+    expect(r.wait).toHaveBeenCalledTimes(5);
+    expect(r.versions).toEqual(["8.4"]);
+    expect(r.writes.at(-1)).toContain("clear-all-cache");
+    expect(r.probe).toHaveBeenCalledTimes(6);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("500"));
+  });
+
+  it("still rolls back a failed health check and checks a delayed rollback to 8.3", async () => {
+    const r = delayed();
+    r.env.container_info!.php_engine_version = "php8.3";
+    r.flags.badPage = true;
+    await expect(r.run("8.3")).rejects.toThrow(/unhealthy.*Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.3"]);
+    expect(r.wait).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops after fifteen minutes without another write when the lock persists", async () => {
+    const r = delayed();
+    r.wait.mockImplementation(() => {});
+    await expect(r.run()).rejects.toThrow(/failed \(500\).*Recovery unconfirmed.*Backup php84-/);
+    expect(r.wait).toHaveBeenCalledTimes(90);
+    expect(r.writes).toHaveLength(2);
+  });
+
+  it.each(["identity", "preference", "version", "read"] as const)(
+    "stops without another write if the second observation fails on %s",
+    async (reason) => {
+      const r = delayed();
+      r.wait.mockImplementation((attempt) => {
+        r.env.is_blocked = false;
+        if (attempt < 2) return;
+        if (reason === "identity") r.env.primaryDomain!.name = "changed.test";
+        if (reason === "preference") r.env.is_opt_out_from_automatic_php_update = false;
+        if (reason === "version") r.env.container_info!.php_engine_version = "php8.5";
+        if (reason === "read")
+          vi.spyOn(r.client, "listEnvironments").mockRejectedValueOnce(new Error("offline"));
+      });
+      await expect(r.run()).rejects.toThrow(/failed \(500\).*Recovery unconfirmed.*Backup php84-/);
+      expect(r.writes).toHaveLength(2);
+      expect(r.wait).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("leaves other operation failures on the usual recovery path", async () => {
+    const r = delayed(400);
+    await expect(r.run()).rejects.toThrow(/failed \(400\).*still busy/);
+    expect(r.wait).not.toHaveBeenCalled();
+    expect(r.versions).toEqual(["8.4"]);
+  });
+
+  it("does not reinterpret an unlocked 500 as a successful operation", async () => {
+    const r = delayed(500, false);
+    await expect(r.run()).rejects.toThrow(/failed \(500\)/);
+    expect(r.wait).not.toHaveBeenCalled();
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+  });
+});
+
 describe("php upgrade", () => {
   beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
