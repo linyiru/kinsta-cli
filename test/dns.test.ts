@@ -273,6 +273,7 @@ describe("dns commands", () => {
     );
     const run = dnsAddCommand(makeClient(), "example.com", "A", "bad", ["nope"]);
     await expect(run).rejects.toBeInstanceOf(OperationFailedError);
+    await expect(run).rejects.toMatchObject({ status: 500 });
     await expect(run).rejects.toThrow("Invalid record value");
   });
 });

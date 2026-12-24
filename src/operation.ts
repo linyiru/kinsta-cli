@@ -3,9 +3,13 @@ import type { KinstaClient } from "./api.ts";
 
 /** An async operation finished with a non-2xx status, or never finished. */
 export class OperationFailedError extends Error {
-  constructor(message: string) {
+  /** The operation's final status. A polling timeout has no final status. */
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "OperationFailedError";
+    this.status = status;
   }
 }
 
@@ -33,7 +37,10 @@ export async function awaitOperation(
   }
   if (result.status < 200 || result.status >= 300) {
     const reason = result.data?.message ?? result.message;
-    throw new OperationFailedError(`${label}: failed (${result.status}) — ${reason}`);
+    throw new OperationFailedError(
+      `${label}: failed (${result.status}) — ${reason}`,
+      result.status,
+    );
   }
   console.log(pc.green("✓") + ` ${label} ` + pc.dim(result.message));
 }
