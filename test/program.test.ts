@@ -69,6 +69,18 @@ describe("CLI dispatch", () => {
       ),
     ).rejects.toThrow(/exact secondary domain/);
   });
+  it("rejects conflicting primary and secondary WordPress URL options", async () => {
+    await expect(
+      run(
+        "php",
+        "upgrade",
+        "--wp-cli-primary-url",
+        "--wordpress-host",
+        "blog.example.test",
+        "example.test",
+      ),
+    ).rejects.toThrow(/--wp-cli-primary-url.*--wordpress-host/);
+  });
   it("only enables the hidden login check with the explicit CLI flag", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;

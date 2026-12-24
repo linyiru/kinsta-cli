@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kinsta php upgrade --wp-cli-primary-url` supports single-site WordPress
+  installations that derive URLs from `HTTP_HOST`. It verifies stored URLs,
+  the WP-CLI admin runtime and the public REST home on the primary HTTPS domain.
+
 ## [0.9.0] - 2026-12-23
 
 ### Added

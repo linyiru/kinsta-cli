@@ -124,6 +124,10 @@ export function buildProgram(): Command {
       "verify WordPress over SSH and HTTPS on a secondary domain of one selected environment",
     )
     .option(
+      "--wp-cli-primary-url",
+      "pass the HTTPS primary URL to WP-CLI and verify stored WordPress URLs and the REST index",
+    )
+    .option(
       "--expect-home-301 <url>",
       "require this exact HTTPS redirect on / and verify WordPress over SSH",
     )
@@ -145,6 +149,7 @@ export function buildProgram(): Command {
           staging?: boolean;
           apply?: boolean;
           wordpressHost?: string;
+          wpCliPrimaryUrl?: boolean;
           wpsHideLogin?: boolean;
           expectHome301?: string;
           woocommerce?: boolean;

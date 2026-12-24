@@ -157,6 +157,21 @@ the domain record again after backup and repeats the WordPress checks before
 switching PHP, after the switch and on rollback. The PHP change applies to
 the whole environment. Domain settings and DNS stay unchanged.
 
+If a single-site installation builds its URLs from `HTTP_HOST`, WP-CLI can
+load a different home URL from the one visitors see. To run the admin checks
+with the selected environment's primary HTTPS URL, use
+
+```bash
+kinsta php upgrade --staging --wp-cli-primary-url stg-example-test.kinsta.cloud
+kinsta php upgrade --wp-cli-primary-url example.com
+```
+
+The CLI passes `--url` to WP-CLI. It checks the raw `home` and `siteurl`
+database options, both runtime URLs and the uncached REST home against the
+same HTTPS root. A single trailing slash is optional. Keep the flag with
+`--apply` to repeat the checks after backup, switch and rollback. This option
+does not change stored URLs. It cannot be combined with `--wordpress-host`.
+
 For a site that intentionally sends visitors from `/` to a fixed HTTPS URL,
 verify the redirect rule first. Supply the exact destination on each run,
 including the trailing slash if present.
