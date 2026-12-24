@@ -54,6 +54,21 @@ describe("CLI dispatch", () => {
       ),
     ).rejects.toThrow(/Expected HTTP 301/);
   });
+  it("checks that --wordpress-host is attached to the selected environment", async () => {
+    const fixture = structuredClone(sites);
+    const env = fixture.company.sites[2]!.environments[0]!;
+    server.use(http.get(BASE + "/sites", () => HttpResponse.json(fixture)));
+    await expect(
+      run(
+        "php",
+        "upgrade",
+        "--staging",
+        "--wordpress-host",
+        "unlisted.example.test",
+        env.primaryDomain.name,
+      ),
+    ).rejects.toThrow(/exact secondary domain/);
+  });
   it("only enables the hidden login check with the explicit CLI flag", async () => {
     const fixture = structuredClone(sites);
     const env = fixture.company.sites[2]!.environments[0]!;

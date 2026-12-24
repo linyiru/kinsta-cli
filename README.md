@@ -139,6 +139,24 @@ and the database in place.
 The first failure stops the batch. Check MyKinsta for pending actions before retrying
 an interrupted operation or one with an unconfirmed result.
 
+If WordPress runs on a secondary domain attached to the same environment,
+keep the Kinsta primary domain as the target. Supply the public WordPress
+hostname separately on both runs.
+
+```bash
+kinsta php upgrade --wordpress-host archive.example.com example.com
+kinsta php upgrade --wordpress-host archive.example.com --apply example.com
+```
+
+Use one primary domain per run. The secondary name must be an exact,
+unique Kinsta domain record. A wildcard alone is insufficient. The command
+checks the WordPress home URL, admin runtime and database schema over SSH
+before sending requests to the secondary host. Its uncached REST index must
+also identify the same HTTPS home URL at the site root. The command checks
+the domain record again after backup and repeats the WordPress checks before
+switching PHP, after the switch and on rollback. The PHP change applies to
+the whole environment. Domain settings and DNS stay unchanged.
+
 For a site that intentionally sends visitors from `/` to a fixed HTTPS URL,
 verify the redirect rule first. Supply the exact destination on each run,
 including the trailing slash if present.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kinsta php upgrade --wordpress-host <hostname>` verifies a WordPress
+  installation on a secondary domain attached to the selected environment.
+  The CLI checks the domain binding, WordPress admin runtime and public REST
+  index before changing PHP.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

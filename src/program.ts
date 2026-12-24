@@ -120,6 +120,10 @@ export function buildProgram(): Command {
     .option("--from <version>", "expected source and rollback PHP version (8.2 or 8.3)", "8.2")
     .option("--staging", "target staging domains only")
     .option(
+      "--wordpress-host <hostname>",
+      "verify WordPress over SSH and HTTPS on a secondary domain of one selected environment",
+    )
+    .option(
       "--expect-home-301 <url>",
       "require this exact HTTPS redirect on / and verify WordPress over SSH",
     )
@@ -140,6 +144,7 @@ export function buildProgram(): Command {
           from: string;
           staging?: boolean;
           apply?: boolean;
+          wordpressHost?: string;
           wpsHideLogin?: boolean;
           expectHome301?: string;
           woocommerce?: boolean;
