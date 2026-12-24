@@ -133,6 +133,14 @@ Each change waits for a new tagged manual backup to appear in Kinsta, checks
 the environment again, changes PHP, clears caches, and verifies the version and
 health checks. An explicit automatic-update preference is carried forward.
 
+If a PHP operation reports status 500 while Kinsta still has the environment
+locked, the CLI checks that same environment every 10 seconds for up to
+15 more minutes. It requires two consecutive unlocked readings at the requested
+PHP version before resuming verification. This also applies to a switch back
+to the original version. If the environment changes or the result stays
+uncertain, the CLI stops and reports the backup tag. Check MyKinsta before
+trying again.
+
 If verification fails after the switch, the command attempts to switch PHP back
 to the selected source version and recheck the site. It leaves files, orders
 and the database in place.
