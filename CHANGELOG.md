@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
 ### Fixed
 
 - `kinsta php upgrade` now keeps checking a locked environment when a PHP
@@ -206,7 +208,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Placeholder package to reserve the `kinsta-cli` name on npm.
 
-[Unreleased]: https://github.com/linyiru/kinsta-cli/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/linyiru/kinsta-cli/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/linyiru/kinsta-cli/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/linyiru/kinsta-cli/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/linyiru/kinsta-cli/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/linyiru/kinsta-cli/compare/v0.7.0...v0.8.0
