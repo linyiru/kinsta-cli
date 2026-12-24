@@ -12,6 +12,7 @@ interface UpgradeOptions {
   wpsHideLogin?: boolean;
   verifyWordpress?: string;
   wordpressHost?: string;
+  wpCliPrimaryUrl?: boolean;
   expectHome301?: string;
   woocommerce?: boolean;
   runner?: SshRunner;
@@ -24,6 +25,26 @@ type UpgradePlan = UpgradeOptions & { from: "8.2" | "8.3" };
 const target = "8.4";
 const version = (env: Environment) => env.container_info?.php_engine_version;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function isHostname(host: string) {
+  return (
+    host.length <= 253 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)
+  );
+}
+
+// With --url, HTTP_HOST can make home_url() echo the requested host. Check
+// both unfiltered database options as well as the URLs WordPress computes.
+function checkPrimaryUrl(url: string) {
+  return (
+    "global $wpdb; if (is_multisite()) return; " +
+    `$base="${url}"; ` +
+    'foreach (["home","siteurl"] as $key) { ' +
+    '$stored=$wpdb->get_var($wpdb->prepare("SELECT option_value FROM ".$wpdb->options." WHERE option_name=%s",$key)); ' +
+    'if (!in_array($stored,[$base,$base."/"],true)) return; } ' +
+    "if (untrailingslashit(site_url()) !== $base) return; "
+  );
+}
 
 function aliasId(env: Environment, host: string) {
   const matches = env.domains?.filter((entry) => entry.name.toLowerCase() === host);
@@ -86,12 +107,16 @@ async function checkAdmin(
   const password = await client.getSshPassword(env.id);
   const runner = opts.runner ?? new Ssh2Runner();
   const label = opts.wpsHideLogin ? "WPS_OK" : "WP_OK";
-  const home = opts.wordpressHost
-    ? "untrailingslashit(home_url())"
-    : "wp_parse_url(home_url(),PHP_URL_HOST)";
+  const primary = env.primaryDomain!.name;
+  const url = opts.wpCliPrimaryUrl ? "https://" + primary.toLowerCase() : undefined;
+  const home =
+    opts.wordpressHost || url
+      ? "untrailingslashit(home_url())"
+      : "wp_parse_url(home_url(),PHP_URL_HOST)";
   const result = await runner.run(
     { host, port: Number(port), user, password },
-    `cd ${root} && wp --context=admin eval '` +
+    `cd ${root} && wp${url ? " --url=" + url : ""} --context=admin eval '` +
+      (url ? checkPrimaryUrl(url) : "") +
       'require_once ABSPATH."wp-admin/includes/plugin.php"; ' +
       'if (is_admin() && (int)get_option("db_version") === $GLOBALS["wp_db_version"]' +
       (opts.wpsHideLogin ? ' && is_plugin_active("wps-hide-login/wps-hide-login.php")' : "") +
@@ -101,7 +126,7 @@ async function checkAdmin(
       home +
       ',get_bloginfo("version"),PHP_MAJOR_VERSION,PHP_MINOR_VERSION);\'',
   );
-  const expected = opts.wordpressHost ? "https://" + opts.wordpressHost : env.primaryDomain!.name;
+  const expected = opts.wordpressHost ? "https://" + opts.wordpressHost : (url ?? primary);
   const marker = `${label} ${expected} ${opts.verifyWordpress ?? env.wordpress_version} ${want}`;
   if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes(marker)) {
     throw new Error(
@@ -128,11 +153,11 @@ async function checkProducts(res: Response) {
 // A cached homepage alone can hide a fatal. Never follow redirects to another site.
 async function probe(domain: string, opts: UpgradeOptions) {
   const fetchImpl = opts.fetch ?? globalThis.fetch;
+  const strictHome = opts.wordpressHost || opts.wpCliPrimaryUrl;
   const titles: string[] = [];
   let bypassed = false;
   const paths = ["/", "/?kinstahealth=" + randomUUID(), "/wp-login.php"];
-  if (opts.wpsHideLogin || opts.wordpressHost)
-    paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
+  if (opts.wpsHideLogin || strictHome) paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
   const catalogPath = "/?rest_route=/wc/store/v1/products&per_page=1&kinstahealth=";
   if (opts.woocommerce) paths.push(catalogPath + randomUUID());
   for (const path of paths) {
@@ -166,7 +191,7 @@ async function probe(domain: string, opts: UpgradeOptions) {
       if (
         res.headers.get("x-kinsta-cache")?.toUpperCase() !== "BYPASS" ||
         typeof index?.home !== "string" ||
-        (opts.wordpressHost
+        (strictHome
           ? ![`https://${domain}`, `https://${domain}/`].includes(index.home)
           : new URL(index.home).hostname !== domain) ||
         !Array.isArray(index.namespaces) ||
@@ -231,7 +256,8 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   const expectedAlias = opts.wordpressHost && aliasId(env, host);
   const pause = opts.pause ?? sleep;
   const optOut = env.is_opt_out_from_automatic_php_update;
-  const verifyInstall = opts.verifyWordpress || opts.expectHome301 || opts.wordpressHost;
+  const strictHome = opts.wordpressHost || opts.wpCliPrimaryUrl;
+  const verifyInstall = opts.verifyWordpress || opts.expectHome301 || strictHome;
   console.log(`${domain} (${env.name}) ${version(env)} → php${target}`);
   if (opts.wordpressHost) console.log(`WordPress host: ${host}`);
   if (version(env) === "php" + target) {
@@ -262,7 +288,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   }
   const logs = () => client.getLogs(env.id, { lines: 500 });
   const health = async (want: string) => {
-    if (opts.wordpressHost) {
+    if (strictHome) {
       await checkAdmin(client, site, env, opts, want);
       return probe(host, opts);
     }
@@ -304,7 +330,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   }
   // The API may still report the previous release after a WordPress update.
   // Check the installation again after the backup, before requesting a PHP switch.
-  if (opts.expectHome301 || opts.wordpressHost) {
+  if (opts.expectHome301 || strictHome) {
     checkTitles((await health(source)).titles);
     assertNoNewErrors(before, await logs());
   } else if (verifyInstall) await checkAdmin(client, site, ready, opts, source);
@@ -381,15 +407,10 @@ export async function phpUpgradeCommand(
   const from = opts.from ?? "8.2";
   if (from !== "8.2" && from !== "8.3") throw new Error("--from must be 8.2 or 8.3");
   const wordpressHost = opts.wordpressHost?.toLowerCase();
-  if (
-    wordpressHost !== undefined &&
-    (domains.length !== 1 ||
-      wordpressHost.length > 253 ||
-      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
-        wordpressHost,
-      ))
-  )
+  if (wordpressHost !== undefined && (domains.length !== 1 || !isHostname(wordpressHost)))
     throw new Error("--wordpress-host requires a hostname and exactly one primary domain");
+  if (opts.wpCliPrimaryUrl && (wordpressHost || domains.some((d) => !isHostname(d.toLowerCase()))))
+    throw new Error("--wp-cli-primary-url requires primary hostnames without --wordpress-host");
   const destination = opts.expectHome301;
   if (destination !== undefined) {
     if (

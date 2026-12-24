@@ -172,6 +172,122 @@ function hiddenRig() {
 
 const alias = "archive.example.test";
 
+function primaryRig() {
+  const r = hiddenRig();
+  const admin = vi.fn(async (_config: unknown, _cmd: string) => ({
+    code: 0,
+    stdout:
+      "WPS_OK https://" + live + " 7.1.5 " + r.env.container_info!.php_engine_version!.slice(3),
+    stderr: "",
+  }));
+  const runPrimary = (apply = true) =>
+    phpUpgradeCommand(r.client, [live], {
+      apply,
+      wpCliPrimaryUrl: true,
+      wpsHideLogin: true,
+      runner: { run: admin, shell: vi.fn() },
+      fetch: r.probe,
+      pause: async () => {},
+    });
+  return { ...r, admin, runPrimary };
+}
+
+describe("WP-CLI with the primary HTTPS URL", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  it.each([
+    "example.test/path",
+    "foo bar.test",
+    "example.test:8443",
+    "https://example.test",
+    "example.test\n",
+  ])("validates all primary hostnames before preflight (%s)", async (invalid) => {
+    const r = rig();
+    const list = vi.spyOn(r.client, "listSites");
+    await expect(
+      phpUpgradeCommand(r.client, [live, invalid], { wpCliPrimaryUrl: true }),
+    ).rejects.toThrow(/--wp-cli-primary-url/);
+    expect(list).not.toHaveBeenCalled();
+  });
+  it("checks both raw options and the effective URLs for a single site", async () => {
+    const r = primaryRig();
+    await r.runPrimary(false);
+    const cmd = r.admin.mock.calls[0]![1];
+    expect(cmd).toContain("wp --url=https://example.test --context=admin eval");
+    expect(cmd).toContain("is_multisite()");
+    expect(cmd).toContain('["home","siteurl"]');
+    expect(cmd).toContain("SELECT option_value");
+    expect(cmd).toContain('[$base,$base."/"],true)');
+    expect(cmd).toContain("untrailingslashit(site_url())");
+    expect(cmd).toContain("untrailingslashit(home_url())");
+    expect(cmd).toContain("wps-hide-login/wps-hide-login.php");
+    expect(r.probe).toHaveBeenCalledTimes(4);
+    expect(r.writes).toEqual([]);
+  });
+  it("preserves the default WP-CLI context without the flag", async () => {
+    const r = hiddenRig();
+    await r.runHidden(false);
+    expect(r.admin).toHaveBeenCalledWith(expect.anything(), expect.not.stringContaining("--url="));
+  });
+  it("uses the staging hostname and uncached REST index even with a public login", async () => {
+    const r = hiddenRig();
+    r.staging.web_root = "/www/test/public";
+    r.controls.home = "https://" + stage + "/";
+    r.admin.mockResolvedValue({
+      code: 0,
+      stdout: "WP_OK https://" + stage + " 7.1.5 8.2",
+      stderr: "",
+    });
+    const fetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0]) => {
+      const url = new URL(String(input));
+      expect(url.hostname).toBe(stage);
+      if (url.pathname === "/wp-login.php")
+        return new Response('<title>Login</title><body><input name="log"></body>');
+      return r.probe(input);
+    });
+    await phpUpgradeCommand(r.client, [stage], {
+      staging: true,
+      wpCliPrimaryUrl: true,
+      runner: { run: r.admin, shell: vi.fn() },
+      fetch,
+    });
+    expect(r.admin).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("wp --url=https://" + stage + " "),
+    );
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(r.writes).toEqual([]);
+  });
+  it("stops if the stored URL check emits no marker after backup", async () => {
+    const r = primaryRig();
+    r.admin
+      .mockImplementationOnce(r.admin.getMockImplementation()!)
+      .mockResolvedValueOnce({ code: 0, stdout: "", stderr: "" });
+    await expect(r.runPrimary()).rejects.toThrow(/verify the WordPress admin/);
+    expect(r.versions).toEqual([]);
+    expect(r.writes).toEqual(["/sites/environments/live-id/manual-backups"]);
+  });
+  it.each(["http://" + live, "https://" + live + "/blog", "https://" + alias])(
+    "rejects a different REST home %s",
+    async (home) => {
+      const r = primaryRig();
+      r.controls.home = home;
+      await expect(r.runPrimary()).rejects.toThrow(/REST index/);
+      expect(r.writes).toEqual([]);
+    },
+  );
+  it("verifies the primary URL on switch and rollback", async () => {
+    const r = primaryRig();
+    r.flags.badPage = true;
+    await expect(r.runPrimary()).rejects.toThrow(/Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+    expect(r.admin).toHaveBeenCalledTimes(6);
+    expect(r.admin.mock.calls.every(([, cmd]) => cmd.includes("--url=https://" + live))).toBe(true);
+  });
+});
+
 function aliasRig() {
   const r = hiddenRig();
   r.env.domains = [{ name: alias, type: "live", id: "alias-id" }];
