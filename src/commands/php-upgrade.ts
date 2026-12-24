@@ -11,6 +11,7 @@ interface UpgradeOptions {
   apply?: boolean;
   wpsHideLogin?: boolean;
   verifyWordpress?: string;
+  wordpressHost?: string;
   expectHome301?: string;
   woocommerce?: boolean;
   runner?: SshRunner;
@@ -23,6 +24,11 @@ type UpgradePlan = UpgradeOptions & { from: "8.2" | "8.3" };
 const target = "8.4";
 const version = (env: Environment) => env.container_info?.php_engine_version;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function aliasId(env: Environment, host: string) {
+  const matches = env.domains?.filter((entry) => entry.name.toLowerCase() === host);
+  return matches?.length === 1 ? matches[0]?.id : undefined;
+}
 
 function select(sites: Site[], domain: string, opts: UpgradePlan) {
   const source = opts.from;
@@ -37,6 +43,20 @@ function select(sites: Site[], domain: string, opts: UpgradePlan) {
     throw new Error(
       `${domain}: expected one available ${kind} environment with this exact primary domain`,
     );
+  }
+  const host = opts.wordpressHost;
+  if (host) {
+    const conflict = sites.some((site) =>
+      site.environments.some(
+        (env) =>
+          env.primaryDomain?.name.toLowerCase() === host ||
+          (env !== match.env && env.domains?.some((entry) => entry.name.toLowerCase() === host)),
+      ),
+    );
+    if (conflict || !aliasId(match.env, host))
+      throw new Error(
+        "--wordpress-host must be an exact secondary domain unique to the selected environment",
+      );
   }
   if (version(match.env) === "php" + target) return match;
   if (version(match.env) !== "php" + source) {
@@ -66,6 +86,9 @@ async function checkAdmin(
   const password = await client.getSshPassword(env.id);
   const runner = opts.runner ?? new Ssh2Runner();
   const label = opts.wpsHideLogin ? "WPS_OK" : "WP_OK";
+  const home = opts.wordpressHost
+    ? "untrailingslashit(home_url())"
+    : "wp_parse_url(home_url(),PHP_URL_HOST)";
   const result = await runner.run(
     { host, port: Number(port), user, password },
     `cd ${root} && wp --context=admin eval '` +
@@ -74,9 +97,12 @@ async function checkAdmin(
       (opts.wpsHideLogin ? ' && is_plugin_active("wps-hide-login/wps-hide-login.php")' : "") +
       ') printf("\\n' +
       label +
-      ' %s %s %d.%d\\n",wp_parse_url(home_url(),PHP_URL_HOST),get_bloginfo("version"),PHP_MAJOR_VERSION,PHP_MINOR_VERSION);\'',
+      ' %s %s %d.%d\\n",' +
+      home +
+      ',get_bloginfo("version"),PHP_MAJOR_VERSION,PHP_MINOR_VERSION);\'',
   );
-  const marker = `${label} ${env.primaryDomain!.name} ${opts.verifyWordpress ?? env.wordpress_version} ${want}`;
+  const expected = opts.wordpressHost ? "https://" + opts.wordpressHost : env.primaryDomain!.name;
+  const marker = `${label} ${expected} ${opts.verifyWordpress ?? env.wordpress_version} ${want}`;
   if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes(marker)) {
     throw new Error(
       "Could not verify the WordPress admin runtime, database version and login configuration",
@@ -105,7 +131,8 @@ async function probe(domain: string, opts: UpgradeOptions) {
   const titles: string[] = [];
   let bypassed = false;
   const paths = ["/", "/?kinstahealth=" + randomUUID(), "/wp-login.php"];
-  if (opts.wpsHideLogin) paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
+  if (opts.wpsHideLogin || opts.wordpressHost)
+    paths.push("/?rest_route=/&kinstahealth=" + randomUUID());
   const catalogPath = "/?rest_route=/wc/store/v1/products&per_page=1&kinstahealth=";
   if (opts.woocommerce) paths.push(catalogPath + randomUUID());
   for (const path of paths) {
@@ -139,7 +166,9 @@ async function probe(domain: string, opts: UpgradeOptions) {
       if (
         res.headers.get("x-kinsta-cache")?.toUpperCase() !== "BYPASS" ||
         typeof index?.home !== "string" ||
-        new URL(index.home).hostname !== domain ||
+        (opts.wordpressHost
+          ? ![`https://${domain}`, `https://${domain}/`].includes(index.home)
+          : new URL(index.home).hostname !== domain) ||
         !Array.isArray(index.namespaces) ||
         !index.namespaces.includes("wp/v2")
       ) {
@@ -198,10 +227,13 @@ function assertNoNewErrors(before: string[], after: string[]) {
 async function upgrade(client: KinstaClient, site: Site, env: Environment, opts: UpgradePlan) {
   const source = opts.from;
   const domain = env.primaryDomain!.name;
+  const host = opts.wordpressHost ?? domain;
+  const expectedAlias = opts.wordpressHost && aliasId(env, host);
   const pause = opts.pause ?? sleep;
   const optOut = env.is_opt_out_from_automatic_php_update;
-  const verifyInstall = opts.verifyWordpress || opts.expectHome301;
+  const verifyInstall = opts.verifyWordpress || opts.expectHome301 || opts.wordpressHost;
   console.log(`${domain} (${env.name}) ${version(env)} → php${target}`);
+  if (opts.wordpressHost) console.log(`WordPress host: ${host}`);
   if (version(env) === "php" + target) {
     console.log("Already at target");
     return;
@@ -212,6 +244,7 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
       !fresh ||
       fresh.name !== env.name ||
       fresh.primaryDomain?.name !== domain ||
+      (opts.wordpressHost && aliasId(fresh, host) !== expectedAlias) ||
       (fresh.wordpress_version !== env.wordpress_version &&
         (!opts.verifyWordpress || fresh.wordpress_version !== opts.verifyWordpress)) ||
       (verifyInstall && fresh.web_root !== env.web_root)
@@ -229,6 +262,10 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   }
   const logs = () => client.getLogs(env.id, { lines: 500 });
   const health = async (want: string) => {
+    if (opts.wordpressHost) {
+      await checkAdmin(client, site, env, opts, want);
+      return probe(host, opts);
+    }
     const result = await probe(domain, opts);
     if (opts.wpsHideLogin || verifyInstall) {
       await checkAdmin(client, site, env, opts, want);
@@ -267,9 +304,10 @@ async function upgrade(client: KinstaClient, site: Site, env: Environment, opts:
   }
   // The API may still report the previous release after a WordPress update.
   // Check the installation again after the backup, before requesting a PHP switch.
-  if (opts.expectHome301) checkTitles((await probe(domain, opts)).titles);
-  if (verifyInstall) await checkAdmin(client, site, ready, opts, source);
-  if (opts.expectHome301) assertNoNewErrors(before, await logs());
+  if (opts.expectHome301 || opts.wordpressHost) {
+    checkTitles((await health(source)).titles);
+    assertNoNewErrors(before, await logs());
+  } else if (verifyInstall) await checkAdmin(client, site, ready, opts, source);
   async function change(want: string) {
     const op = await client.setPhp(env.id, want, optOut);
     if (!op) throw new Error("No PHP operation ID");
@@ -342,19 +380,30 @@ export async function phpUpgradeCommand(
 ) {
   const from = opts.from ?? "8.2";
   if (from !== "8.2" && from !== "8.3") throw new Error("--from must be 8.2 or 8.3");
+  const wordpressHost = opts.wordpressHost?.toLowerCase();
+  if (
+    wordpressHost !== undefined &&
+    (domains.length !== 1 ||
+      wordpressHost.length > 253 ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
+        wordpressHost,
+      ))
+  )
+    throw new Error("--wordpress-host requires a hostname and exactly one primary domain");
   const destination = opts.expectHome301;
   if (destination !== undefined) {
     if (
       !/^https:\/\/[^/?#@]+\/[^?#]*$/.test(destination) ||
       !URL.canParse(destination) ||
       new URL(destination).href !== destination ||
-      domains.some((d) => destination === `https://${d.toLowerCase()}/`)
+      domains.some((d) => destination === `https://${d.toLowerCase()}/`) ||
+      (wordpressHost && destination === `https://${wordpressHost}/`)
     )
       throw new Error(
         "--expect-home-301 requires a different canonical HTTPS URL with a path and no credentials, query or fragment",
       );
   }
-  const plan: UpgradePlan = { ...opts, from };
+  const plan: UpgradePlan = { ...opts, from, wordpressHost };
   const sites = await client.listSites();
   const entries = [...new Set(domains.map((d) => d.toLowerCase()))].map((d) =>
     select(sites, d, plan),

@@ -170,6 +170,176 @@ function hiddenRig() {
   return { ...r, runHidden, controls, admin, config };
 }
 
+const alias = "archive.example.test";
+
+function aliasRig() {
+  const r = hiddenRig();
+  r.env.domains = [{ name: alias, type: "live", id: "alias-id" }];
+  r.controls.status = 200;
+  r.controls.home = "https://" + alias;
+  r.admin.mockImplementation(async () => ({
+    code: 0,
+    stdout:
+      "WP_OK https://" +
+      alias +
+      " 7.1.5 " +
+      r.env.container_info!.php_engine_version!.slice(3) +
+      "\n",
+    stderr: "",
+  }));
+  const fetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    const url = new URL(String(input));
+    expect(url.hostname).toBe(alias);
+    expect(init?.redirect).toBe("manual");
+    if (url.pathname === "/wp-login.php" && r.controls.status === 200)
+      return new Response('<title>Login</title><body><input name="log"></body>');
+    return r.probe(input);
+  });
+  const runAlias = (apply = true, wordpressHost = alias) =>
+    phpUpgradeCommand(r.client, [live], {
+      wordpressHost,
+      apply,
+      fetch,
+      runner: { run: r.admin, shell: vi.fn() },
+      pause: async () => {},
+    });
+  return { ...r, fetch, runAlias };
+}
+
+describe("WordPress on a secondary domain", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  it.each([
+    "",
+    "localhost",
+    "https://example.test",
+    "example.test:443",
+    "example.test/",
+    "*.example.test",
+    "127.0.0.1",
+    "bad host.test",
+    "x".repeat(64) + ".test",
+    "a.test?b",
+    "foo@host.test",
+  ])("rejects invalid hosts before looking up sites %s", async (wordpressHost) => {
+    const r = rig();
+    const list = vi.spyOn(r.client, "listSites");
+    await expect(phpUpgradeCommand(r.client, [live], { wordpressHost })).rejects.toThrow(
+      /--wordpress-host/,
+    );
+    expect(list).not.toHaveBeenCalled();
+  });
+  it("does not reuse one alias across a batch or allow a self redirect", async () => {
+    const r = rig();
+    const list = vi.spyOn(r.client, "listSites");
+    await expect(
+      phpUpgradeCommand(r.client, [live, stage], { wordpressHost: alias }),
+    ).rejects.toThrow(/exactly one/);
+    await expect(
+      phpUpgradeCommand(r.client, [live], {
+        wordpressHost: alias,
+        expectHome301: "https://" + alias + "/",
+      }),
+    ).rejects.toThrow(/--expect-home-301/);
+    expect(list).not.toHaveBeenCalled();
+  });
+  it.each(["missing", "wrong environment", "duplicate", "primary", "ambiguous", "no ID"])(
+    "won't probe an unconfirmed alias (%s)",
+    async (reason) => {
+      const r = aliasRig();
+      if (reason === "missing") delete r.env.domains;
+      if (reason === "wrong environment") {
+        r.staging.domains = r.env.domains;
+        delete r.env.domains;
+      }
+      if (reason === "duplicate") r.env.domains!.push(r.env.domains![0]!);
+      if (reason === "ambiguous") r.staging.domains = r.env.domains;
+      if (reason === "no ID") r.env.domains![0]!.id = "";
+      await expect(r.runAlias(true, reason === "primary" ? live : alias)).rejects.toThrow(
+        /exact secondary/,
+      );
+      expect(r.admin).not.toHaveBeenCalled();
+      expect(r.fetch).not.toHaveBeenCalled();
+      expect(r.writes).toEqual([]);
+    },
+  );
+  it("checks WordPress before making any requests to the alias", async () => {
+    const r = aliasRig();
+    r.admin.mockResolvedValueOnce({
+      code: 0,
+      stdout: "WP_OK https://example.test 7.1.5 8.2",
+      stderr: "",
+    });
+    await expect(r.runAlias()).rejects.toThrow(/verify the WordPress admin/);
+    expect(r.fetch).not.toHaveBeenCalled();
+    expect(r.writes).toEqual([]);
+  });
+  it.each(["http://" + alias, "https://" + alias + "/blog", "https://example.test/"])(
+    "rejects a mismatched REST home %s",
+    async (home) => {
+      const r = aliasRig();
+      r.controls.home = home;
+      await expect(r.runAlias()).rejects.toThrow(/REST index/);
+      expect(r.writes).toEqual([]);
+    },
+  );
+  it("requires the uncached REST index and a real login page", async () => {
+    const r = aliasRig();
+    r.controls.cache = "HIT";
+    await expect(r.runAlias()).rejects.toThrow(/REST index/);
+    r.controls.status = 404;
+    await expect(r.runAlias()).rejects.toThrow(/HTTP 404/);
+    expect(r.writes).toEqual([]);
+  });
+  it("preflights the exact alias without writing", async () => {
+    const r = aliasRig();
+    await r.runAlias(false, alias.toUpperCase());
+    expect(r.admin).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("untrailingslashit(home_url())"),
+    );
+    expect(r.fetch).toHaveBeenCalledTimes(4);
+    expect(r.writes).toEqual([]);
+  });
+  it("rechecks the same domain record after backup", async () => {
+    const r = aliasRig();
+    vi.spyOn(r.client, "listEnvironments").mockImplementation(async () => [
+      { ...r.env, domains: [{ name: alias, id: "replacement", type: "live" }] },
+    ]);
+    await expect(r.runAlias()).rejects.toThrow(/Environment changed/);
+    expect(r.versions).toEqual([]);
+    expect(r.writes).toEqual(["/sites/environments/live-id/manual-backups"]);
+  });
+  it("stops before switching if WordPress moves during backup", async () => {
+    const r = aliasRig();
+    const initial = r.admin.getMockImplementation()!;
+    r.admin
+      .mockImplementationOnce(initial)
+      .mockResolvedValueOnce({ code: 0, stdout: "WP_OK https://other.test 7.1.5 8.2", stderr: "" });
+    await expect(r.runAlias()).rejects.toThrow(/verify the WordPress admin/);
+    expect(r.fetch).toHaveBeenCalledTimes(4);
+    expect(r.versions).toEqual([]);
+  });
+  it("also checks the public alias after backup and after the switch", async () => {
+    const r = aliasRig();
+    await r.runAlias();
+    expect(r.admin).toHaveBeenCalledTimes(3);
+    expect(r.fetch).toHaveBeenCalledTimes(12);
+    expect(r.versions).toEqual(["8.4"]);
+    expect(r.writes).toContain("/sites/environments/live-id/clear-all-cache");
+  });
+  it("checks the alias again after a rollback", async () => {
+    const r = aliasRig();
+    r.flags.badPage = true;
+    await expect(r.runAlias()).rejects.toThrow(/Rollback verified/);
+    expect(r.versions).toEqual(["8.4", "8.2"]);
+    expect(r.admin).toHaveBeenCalledTimes(6);
+    expect(String(r.fetch.mock.calls.at(-1)?.[0])).toContain("https://" + alias + "/?rest_route=");
+  });
+});
+
 const destination = "https://other.test/new/";
 
 function redirectRig() {
